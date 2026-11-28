@@ -1,0 +1,1055 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sevens">
+<meta name="theme-color" content="#123a2e">
+<style>
+/* Base reset (safe-area padding for iPhones with a notch) */
+:root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+body { margin: 0; font-size: 14px; }
+img { max-width: 100%; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<title>Sevens Card Table</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one phone-height card table. Players strip on top, the table (melds + piles) in the middle,
+   your hand and the action buttons pinned to the bottom like cards held in your lap.
+   Single committed look: a dark green felt table with cream cards, so it is the same in light and dark mode. */
+:root {
+  --felt: #123a2e;        /* table surface */
+  --felt-deep: #0b281f;   /* bars and panels */
+  --felt-line: #2b5a4a;   /* hairlines on the felt */
+  --cream: #f6f1e4;       /* card face */
+  --ink: #1d2422;         /* black suits + card text */
+  --red: #c2352b;         /* red suits */
+  --brass: #e0b24a;       /* accent: whose turn, primary buttons */
+  --text: #e9efe9;        /* text on felt */
+  --muted: #9db8ad;       /* secondary text on felt */
+  --danger: #ff8a7a;
+  --font-display: "Bricolage Grotesque", "Avenir Next", system-ui, sans-serif;
+  --font-body: "Inter", -apple-system, system-ui, sans-serif;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body {
+  background: var(--felt); color: var(--text); font-family: var(--font-body); font-size: 15px;
+  padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px));
+  padding-block: 0; -webkit-tap-highlight-color: transparent; overscroll-behavior: none;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+#app { max-width: 560px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+
+/* ---------- Buttons ---------- */
+.btn { border: 1px solid var(--felt-line); background: var(--felt-deep); border-radius: 10px; padding: 11px 14px; font-weight: 600; min-height: 44px; }
+.btn.primary { background: var(--brass); color: #1b1606; border-color: var(--brass); }
+.btn.take { background: var(--red); border-color: var(--red); color: #fff; }
+.btn.ghost { background: transparent; }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn.link { border: 0; background: none; padding: 6px 0; min-height: 0; color: var(--muted); text-decoration: underline; font-weight: 500; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row > .btn { flex: 1 1 auto; }
+
+/* ---------- Top bar ---------- */
+.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--felt); padding-block: 10px 6px; display: flex; align-items: center; gap: 10px; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--felt); }
+.top .round { flex: 1; min-width: 0; }
+.top .round h1 { font-size: 20px; letter-spacing: -.01em; }
+.top .round .goal { font-size: 13px; color: var(--muted); }
+.timer { font-family: var(--font-display); font-weight: 800; font-size: 20px; font-variant-numeric: tabular-nums; padding: 6px 10px; border-radius: 10px; background: var(--felt-deep); border: 1px solid var(--felt-line); min-width: 64px; text-align: center; }
+.timer.low { color: var(--danger); border-color: var(--danger); }
+.iconbtn { width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--felt-line); background: var(--felt-deep); font-size: 20px; line-height: 1; }
+
+/* ---------- Players strip ---------- */
+.players { display: grid; grid-template-columns: repeat(var(--seats, 5), minmax(0, 1fr)); gap: 5px; padding-bottom: 6px; } /* every player fits on one row, no side scrolling */
+.pchip { min-width: 0; border: 1px solid var(--felt-line); background: var(--felt-deep); border-radius: 10px; padding: 6px 5px; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; }
+.pchip.turn { border-color: var(--brass); box-shadow: 0 0 0 1px var(--brass) inset; }
+.pchip.me .nm { text-decoration: underline; text-decoration-color: var(--brass); text-underline-offset: 3px; }
+.pchip .nm { font-weight: 700; font-size: 13px; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.pchip .cnt { font-family: var(--font-display); font-weight: 800; font-size: 18px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.pchip .cnt .unit { font-family: var(--font-body); font-weight: 500; font-size: 11px; color: var(--muted); }
+.pchip .meta { font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pchip .pips { font-size: 9px; letter-spacing: 1px; color: var(--red); line-height: 1; }
+.pchip .pips .used { color: var(--felt-line); }
+.pchip .badge { margin-left: 0; font-size: 9px; }
+.badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 1px 5px; border-radius: 4px; background: var(--brass); color: #1b1606; vertical-align: 1px; margin-left: 4px; }
+.badge.me { background: var(--cream); color: var(--ink); }
+
+/* ---------- Table: piles + melds ---------- */
+.table { flex: 1; display: flex; flex-direction: column; gap: 10px; padding-block: 6px; }
+.status { background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+.status.alert { border-color: var(--red); }
+.status b { color: var(--brass); }
+.piles { display: flex; gap: 14px; align-items: flex-end; justify-content: center; }
+.pile { display: flex; flex-direction: column; align-items: center; gap: 4px; background: none; border: 0; padding: 0; }
+.pile .cap { font-size: 12px; color: var(--muted); }
+.melds { display: flex; flex-direction: column; gap: 8px; }
+.owner { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+.meldlist { display: flex; flex-wrap: wrap; gap: 6px; }
+.meld { display: flex; align-items: center; border: 1px dashed transparent; border-radius: 10px; padding: 4px 8px 4px 4px; background: rgba(0,0,0,.18); }
+.meld.target { border-color: var(--brass); background: rgba(224,178,74,.14); }
+.meld .mini + .mini { margin-left: -14px; }
+.meld .kind { font-size: 10px; color: var(--muted); margin-left: 6px; text-transform: uppercase; letter-spacing: .06em; }
+.empty-table { text-align: center; color: var(--muted); font-size: 14px; padding: 8px; }
+
+/* ---------- Cards ---------- */
+.card { position: relative; width: 46px; height: 66px; border-radius: 7px; background: var(--cream); color: var(--ink); border: 1px solid #cfc6ae; box-shadow: 0 1px 2px rgba(0,0,0,.35); display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: var(--font-display); font-weight: 800; user-select: none; padding: 0; }
+.card .r { font-size: 20px; line-height: 1; }
+.card .s { font-size: 20px; line-height: 1; margin-top: 2px; }
+.card.red { color: var(--red); }
+.card.joker { background: linear-gradient(160deg, var(--cream), #f0dca6); }
+.card.joker .r { font-size: 12px; letter-spacing: .04em; }
+.card.big { width: 58px; height: 82px; }
+.card.big .r, .card.big .s { font-size: 24px; }
+.card.back { background: repeating-linear-gradient(45deg, #7a2a22 0 6px, #8e352c 6px 12px); border-color: var(--cream); border-width: 3px; color: var(--cream); }
+.card.back .r { font-size: 14px; }
+.card.mini { width: 34px; height: 48px; border-radius: 5px; }
+.card.mini .r { font-size: 15px; } .card.mini .s { font-size: 14px; }
+.card.mini .as { position: absolute; bottom: 1px; font-size: 9px; color: var(--muted); font-family: var(--font-body); }
+.card.sel { transform: translateY(-10px); box-shadow: 0 0 0 3px var(--brass), 0 4px 8px rgba(0,0,0,.4); }
+.card.fresh::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--brass); }
+
+/* ---------- Hand + action dock (pinned to bottom) ---------- */
+.dock { position: sticky; bottom: 0; background: var(--felt-deep); border-top: 1px solid var(--felt-line); margin-left: calc(-1 * max(12px, env(safe-area-inset-left, 0px))); margin-right: calc(-1 * max(12px, env(safe-area-inset-right, 0px))); padding: 8px max(12px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 8px; }
+.handhead { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--muted); }
+.hand { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 10px; }
+.builder { border: 1px solid var(--brass); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.builder .groups { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ---------- Lobby + overlays ---------- */
+.lobby { padding-block: 28px 24px; display: flex; flex-direction: column; gap: 18px; }
+.lobby h1 { font-size: 44px; letter-spacing: -.02em; }
+.lobby .tag { color: var(--muted); max-width: 40ch; }
+.seats { display: flex; flex-direction: column; gap: 6px; }
+.seat { display: flex; align-items: center; gap: 10px; background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 12px; padding: 10px 12px; min-height: 48px; }
+.seat .n { flex: 1; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.seat.emptyseat { border-style: dashed; color: var(--muted); }
+input[type=text] { font: inherit; font-size: 16px; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--felt-line); background: var(--felt-deep); color: var(--text); min-height: 44px; flex: 1 1 160px; min-width: 0; }
+.overlay { position: fixed; inset: 0; background: rgba(5,20,15,.72); z-index: 20; display: flex; align-items: flex-end; justify-content: center; padding: 16px max(16px, env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+.sheet { background: var(--felt); border: 1px solid var(--felt-line); border-radius: 16px; padding: 18px; width: 100%; max-width: 520px; max-height: 85vh; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+.scores { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.scores th, .scores td { text-align: left; padding: 7px 4px; border-bottom: 1px solid var(--felt-line); }
+.scores th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+.scores td.num, .scores th.num { text-align: right; }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 64px); z-index: 30; background: var(--cream); color: var(--ink); padding: 10px 14px; border-radius: 10px; font-weight: 600; max-width: calc(100% - 32px); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+.log { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+@media (prefers-reduced-motion: no-preference) { .card { transition: transform .12s ease; } }
+</style>
+
+<div id="app"></div>
+
+<script>
+/* =====================================================================
+   1. SETTINGS — change these to adjust the game
+   ===================================================================== */
+const TURN_SECONDS = 120;        // seconds each player gets per turn (lower it for testing)
+const MAX_TAKES_PER_ROUND = 3;   // TAKEs each player may make per round
+const MIN_PLAYERS = 2;           // the family plays with 5; 2+ lets you test with fewer
+const MAX_PLAYERS = 5;
+const TABLE_ID = "family";       // one shared table; change to start a separate table
+const OTHER_PLAYERS_TIMEOUT_GRACE_MS = 4000; // other phones wait this long past the deadline before acting for an absent player
+// Firebase connection (from the Firebase console > Project settings > Your apps > Web app).
+// Leave as null to run inside claude.ai instead.
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyC0FQFDXQLbbstXdt1I6o5VT1hMTveoOho",
+  authDomain: "sevens-e3cdf.firebaseapp.com",
+  databaseURL: "https://sevens-e3cdf-default-rtdb.firebaseio.com",
+  projectId: "sevens-e3cdf",
+  storageBucket: "sevens-e3cdf.firebasestorage.app",
+  messagingSenderId: "707644529725",
+  appId: "1:707644529725:web:818462be8548def14d9e54",
+};
+const FIREBASE_SDK_VERSION = "10.12.2";
+
+/* ENGINE-START */
+/* =====================================================================
+   2. GAME ENGINE — the rules of Sevens as pure functions.
+   Every action takes the shared game state, checks the rules, and
+   changes the state. Breaking a rule throws an Error with a friendly
+   message that the screen shows to the player.
+   ===================================================================== */
+const Engine = (() => {
+  // Melds each round needs to go down (from the rulebook's Overview table)
+  const ROUNDS = [
+    { sets: 1, runs: 1 }, { sets: 2, runs: 0 }, { sets: 0, runs: 2 },
+    { sets: 2, runs: 1 }, { sets: 1, runs: 2 }, { sets: 3, runs: 0 }, { sets: 0, runs: 3 },
+  ];
+  const SUITS = ["S", "H", "D", "C"];
+  const SUIT_SYMBOL = { S: "♠", H: "♥", D: "♦", C: "♣" };
+  const RANK_LABEL = { 1: "A", 11: "J", 12: "Q", 13: "K", 14: "A" };
+
+  /* ---------- Cards ----------
+     108 cards are numbered 0–107: 0–103 are two 52-card decks, 104–107 are the 4 jokers. */
+  function card(id) {
+    if (id >= 104) return { id, joker: true, rank: 0, suit: null };
+    const r = id % 52;
+    return { id, joker: false, rank: (r % 13) + 1, suit: SUITS[Math.floor(r / 13)] };
+  }
+  function isJoker(id) { return id >= 104; }
+  function rankLabel(v) { return RANK_LABEL[v] || String(v); }
+  function label(id) { const c = card(id); return c.joker ? "Joker" : rankLabel(c.rank) + SUIT_SYMBOL[c.suit]; }
+  // Points left in hand: 2–7 = 5, 8–K = 10, Ace = 20, Joker = 50
+  function points(id) { const c = card(id); if (c.joker) return 50; if (c.rank === 1) return 20; return c.rank >= 8 ? 10 : 5; }
+  function shuffle(arr, rnd = Math.random) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+  // An ace can sit low (1) or high (14) in a run
+  function runValues(id) { const c = card(id); return c.rank === 1 ? [1, 14] : [c.rank]; }
+
+  /* ---------- Sets: 3+ cards of one rank, duplicates allowed, jokers wild ----------
+     Guess (not in rulebook): every meld needs at least one real card, so a joker always has a clear meaning. */
+  function validSet(ids) {
+    if (ids.length < 3) return false;
+    const nat = ids.filter(id => !isJoker(id));
+    if (nat.length === 0) return false;
+    const r = card(nat[0]).rank;
+    return nat.every(id => card(id).rank === r);
+  }
+  function setRank(meld) { const n = meld.cards.find(id => !isJoker(id)); return card(n).rank; }
+
+  /* ---------- Runs: 4+ in a row in one suit, ace high or low, no wrap ----------
+     A run is stored in order with `low` = the value of its first spot, so every joker has a fixed spot. */
+  function runSuit(meld) { return card(meld.cards.find(id => !isJoker(id))).suit; }
+
+  function arrangeRun(ids) {
+    const nat = ids.filter(id => !isJoker(id)), jok = ids.filter(isJoker);
+    if (ids.length < 4 || nat.length === 0) return null;
+    const suit = card(nat[0]).suit;
+    if (!nat.every(id => card(id).suit === suit)) return null;
+    const aces = nat.filter(id => card(id).rank === 1), others = nat.filter(id => card(id).rank !== 1);
+    const aceOptions = aces.length === 0 ? [[]] : aces.length === 1 ? [[1], [14]] : aces.length === 2 ? [[1, 14]] : [];
+    // Prefer ace-high when the other cards are high, ace-low otherwise
+    const highish = others.length && Math.min(...others.map(id => card(id).rank)) >= 8;
+    if (highish) aceOptions.reverse();
+    for (const opt of aceOptions) {
+      const placed = others.map(id => ({ id, v: card(id).rank })).concat(aces.map((id, i) => ({ id, v: opt[i] })));
+      const vals = placed.map(p => p.v);
+      if (new Set(vals).size !== vals.length) continue;          // two cards can't share a spot
+      let low = Math.min(...vals), high = Math.max(...vals);
+      const gaps = high - low + 1 - placed.length;
+      if (gaps > jok.length) continue;
+      let extra = jok.length - gaps;
+      while (extra > 0 && high < 14) { high++; extra--; }        // spare jokers extend the top first
+      while (extra > 0 && low > 1) { low--; extra--; }
+      if (extra > 0) continue;
+      const order = new Array(high - low + 1).fill(null);
+      placed.forEach(p => { order[p.v - low] = p.id; });
+      const jq = jok.slice();
+      for (let i = 0; i < order.length; i++) if (order[i] === null) order[i] = jq.shift();
+      return { cards: order, low };
+    }
+    return null;
+  }
+
+  // Add cards to either end of an existing run. Returns the new run or null if they don't fit.
+  function extendRun(meld, ids) {
+    const suit = runSuit(meld);
+    let order = meld.cards.slice(), low = meld.low, high = low + order.length - 1;
+    const nat = ids.filter(id => !isJoker(id)), jok = ids.filter(isJoker);
+    if (!nat.every(id => card(id).suit === suit)) return null;
+    for (;;) {
+      let progress = false;
+      for (let i = 0; i < nat.length; i++) {
+        const vs = runValues(nat[i]);
+        if (high < 14 && vs.includes(high + 1)) { order.push(nat[i]); high++; nat.splice(i, 1); progress = true; break; }
+        if (low > 1 && vs.includes(low - 1)) { order.unshift(nat[i]); low--; nat.splice(i, 1); progress = true; break; }
+      }
+      if (progress) continue;
+      if (jok.length) {
+        const needHigh = nat.some(id => runValues(id).some(v => v > high));
+        const needLow = nat.some(id => runValues(id).some(v => v < low));
+        if ((needHigh || !needLow) && high < 14) { order.push(jok.shift()); high++; continue; }
+        if (low > 1) { order.unshift(jok.shift()); low--; continue; }
+        return null;
+      }
+      break;
+    }
+    if (nat.length) return null;
+    return Object.assign({}, meld, { cards: order, low });
+  }
+
+  function tryAddToMeld(meld, ids) {
+    if (meld.type === "set") { const all = meld.cards.concat(ids); return validSet(all) ? Object.assign({}, meld, { cards: all }) : null; }
+    return extendRun(meld, ids);
+  }
+  // Which joker in a meld this real card could replace (-1 if none)
+  function jokerSlotFor(meld, cardId) {
+    if (isJoker(cardId)) return -1;
+    const c = card(cardId);
+    if (meld.type === "set") return c.rank === setRank(meld) ? meld.cards.findIndex(isJoker) : -1;
+    if (c.suit !== runSuit(meld)) return -1;
+    const vs = runValues(cardId);
+    return meld.cards.findIndex((id, i) => isJoker(id) && vs.includes(meld.low + i));
+  }
+  // What a card in a meld stands for (used to label jokers on screen)
+  function meldSpotLabel(meld, i) {
+    if (meld.type === "set") return rankLabel(setRank(meld));
+    return rankLabel(meld.low + i);
+  }
+
+  /* ---------- State helpers ---------- */
+  function seatOf(s, pid) { return s.players.findIndex(p => p.pid === pid); }
+  function nameOf(s, pid) { const p = s.players.find(p => p.pid === pid); return p ? p.name : "Someone"; }
+  function current(s) { return s.turn ? s.players[s.turn.seat].pid : null; }
+  function log(s, now, m) { s.log.push({ t: now, m }); if (s.log.length > 40) s.log.splice(0, s.log.length - 40); }
+  function fail(msg) { throw new Error(msg); }
+  function requireTurn(s, pid, stages) {
+    if (s.phase !== "playing") fail("The round isn't being played right now.");
+    if (current(s) !== pid) fail("It isn't your turn.");
+    if (!stages.includes(s.turn.stage)) {
+      if (s.turn.stage === "draw") fail("Draw a card first.");
+      if (s.turn.stage === "opening") fail("Start the round by discarding a card.");
+      fail("You can't do that right now.");
+    }
+  }
+  function removeFromHand(s, pid, ids) {
+    const hand = s.hands[pid];
+    if (new Set(ids).size !== ids.length) fail("You picked the same card twice.");
+    for (const id of ids) { const i = hand.indexOf(id); if (i < 0) fail("That card isn't in your hand."); hand.splice(i, 1); }
+  }
+  // Top card of the face-down pile; reshuffles the discards (except the top one) when it runs out
+  function takeTop(s, now) {
+    if (!s.deck.length) {
+      if (s.discard.length <= 1) fail("There are no cards left to draw.");
+      const top = s.discard.pop();
+      s.deck = shuffle(s.discard); s.discard = [top];
+      log(s, now, "The draw pile ran out, so the discards were shuffled into a new pile.");
+    }
+    return s.deck.pop();
+  }
+
+  /* ---------- Lobby actions ---------- */
+  function newTable() {
+    return { v: 1, seq: 0, phase: "lobby", players: [], round: 0, dealer: 0, hands: {}, deck: [], discard: [], melds: [],
+      down: {}, takes: {}, turn: null, takeCalls: [], scores: {}, lastRound: null, log: [], nextMeldId: 1 };
+  }
+  function join(s, pid, name, now) {
+    name = String(name || "").trim().slice(0, 20);
+    if (!name) fail("Type your name first.");
+    const i = seatOf(s, pid);
+    if (i >= 0) { s.players[i].name = name; return s; }
+    if (s.phase !== "lobby") fail("A game is already going. Wait for it to finish.");
+    if (s.players.length >= MAX_PLAYERS) fail("The table is full (" + MAX_PLAYERS + " players).");
+    s.players.push({ pid, name });
+    log(s, now, name + " sat down.");
+    return s;
+  }
+  function leave(s, pid, now) {
+    if (s.phase !== "lobby") fail("You can only leave the table between games.");
+    const i = seatOf(s, pid); if (i < 0) return s;
+    log(s, now, s.players[i].name + " left the table.");
+    s.players.splice(i, 1);
+    return s;
+  }
+  function startGame(s, now) {
+    if (s.phase !== "lobby") fail("A game is already going.");
+    if (s.players.length < MIN_PLAYERS) fail("You need at least " + MIN_PLAYERS + " players.");
+    s.scores = {}; s.players.forEach(p => { s.scores[p.pid] = []; });
+    s.round = 1; s.dealer = 0; s.log = [];
+    log(s, now, "New game started.");
+    return deal(s, now);
+  }
+
+  /* ---------- Dealing: 11 each, dealer takes a 12th and opens with a discard ---------- */
+  function deal(s, now) {
+    const deck = shuffle(Array.from({ length: 108 }, (_, i) => i));
+    s.hands = {}; s.down = {}; s.takes = {};
+    s.players.forEach(p => { s.hands[p.pid] = deck.splice(0, 11); s.down[p.pid] = false; s.takes[p.pid] = 0; });
+    const dealerPid = s.players[s.dealer].pid;
+    s.hands[dealerPid].push(deck.pop());
+    s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null;
+    s.phase = "playing";
+    s.turn = { seat: s.dealer, stage: "opening", picked: null, drawn: null, discarder: null, deadline: now + TURN_SECONDS * 1000 };
+    const req = ROUNDS[s.round - 1];
+    log(s, now, "Round " + s.round + " dealt by " + nameOf(s, dealerPid) + ". Goal: " + goalText(req) + ".");
+    return s;
+  }
+  function goalText(req) {
+    const parts = [];
+    if (req.sets) parts.push(req.sets + (req.sets > 1 ? " sets" : " set"));
+    if (req.runs) parts.push(req.runs + (req.runs > 1 ? " runs" : " run"));
+    return parts.join(" + ");
+  }
+
+  /* ---------- Drawing (and settling any TAKE calls) ---------- */
+  // Drawing from the face-down pile while someone has called TAKE means "Yes, you can take it":
+  // the first caller gets the discard plus a card from the pile, then you draw from the pile.
+  function drawDeck(s, pid, now) {
+    requireTurn(s, pid, ["draw"]);
+    if (s.takeCalls.length && s.discard.length) {
+      const taker = s.takeCalls[0];
+      const taken = s.discard.pop();
+      s.hands[taker].push(taken, takeTop(s, now));
+      s.takes[taker] = (s.takes[taker] || 0) + 1;
+      log(s, now, nameOf(s, taker) + " took the " + label(taken) + " plus a card from the pile.");
+    }
+    s.takeCalls = [];
+    const c = takeTop(s, now);
+    s.hands[pid].push(c);
+    s.turn.stage = "play"; s.turn.drawn = c;
+    log(s, now, nameOf(s, pid) + " drew from the pile.");
+    return s;
+  }
+  // Taking the discard as your normal draw ("No, I want it")
+  function drawDiscard(s, pid, now) {
+    requireTurn(s, pid, ["draw"]);
+    if (!s.discard.length) fail("The discard pile is empty.");
+    const c = s.discard.pop();
+    s.hands[pid].push(c);
+    if (s.takeCalls.length) log(s, now, nameOf(s, pid) + " kept the " + label(c) + " instead of letting " + nameOf(s, s.takeCalls[0]) + " take it.");
+    else log(s, now, nameOf(s, pid) + " picked up the " + label(c) + ".");
+    s.takeCalls = [];
+    s.turn.stage = "play"; s.turn.picked = c;
+    return s;
+  }
+  // Calling TAKE on the top discard, out of turn
+  function canTake(s, pid) {
+    if (s.phase !== "playing" || !s.turn || s.turn.stage !== "draw" || !s.discard.length) return false;
+    if (seatOf(s, pid) < 0 || pid === current(s) || pid === s.turn.discarder) return false;
+    if (s.down[pid]) return false;
+    if ((s.takes[pid] || 0) >= MAX_TAKES_PER_ROUND) return false;
+    return !s.takeCalls.includes(pid);
+  }
+  function callTake(s, pid, now) {
+    if (!canTake(s, pid)) {
+      if (s.down[pid]) fail("You can't TAKE after you've gone down.");
+      if ((s.takes[pid] || 0) >= MAX_TAKES_PER_ROUND) fail("You've used all " + MAX_TAKES_PER_ROUND + " TAKEs this round.");
+      fail("Too late to TAKE that card.");
+    }
+    s.takeCalls.push(pid);
+    log(s, now, nameOf(s, pid) + " called TAKE on the " + label(s.discard[s.discard.length - 1]) + ".");
+    return s;
+  }
+
+  /* ---------- Going down, playing onto melds, swapping jokers ---------- */
+  function goDown(s, pid, groups, now) {
+    requireTurn(s, pid, ["play"]);
+    if (s.down[pid]) fail("You've already gone down this round.");
+    const req = ROUNDS[s.round - 1];
+    const sets = groups.filter(g => g.type === "set").length, runs = groups.filter(g => g.type === "run").length;
+    if (sets !== req.sets || runs !== req.runs) fail("This round you need exactly " + goalText(req) + ".");
+    const all = groups.flatMap(g => g.cards);
+    const newMelds = groups.map(g => {
+      if (g.type === "set") { if (!validSet(g.cards)) fail("One of your sets isn't valid. A set is 3+ cards of the same rank."); return { type: "set", cards: g.cards.slice() }; }
+      const r = arrangeRun(g.cards);
+      if (!r) fail("One of your runs isn't valid. A run is 4+ cards in a row of one suit.");
+      return { type: "run", cards: r.cards, low: r.low };
+    });
+    removeFromHand(s, pid, all);
+    newMelds.forEach(m => { m.id = s.nextMeldId++; m.owner = pid; s.melds.push(m); });
+    s.down[pid] = true;
+    log(s, now, nameOf(s, pid) + " went down.");
+    return checkOut(s, pid, now);
+  }
+  function addToMeld(s, pid, meldId, ids, now) {
+    requireTurn(s, pid, ["play"]);
+    if (!s.down[pid]) fail("Go down before you play onto melds.");
+    const mi = s.melds.findIndex(m => m.id === meldId);
+    if (mi < 0) fail("That meld isn't on the table.");
+    const next = tryAddToMeld(s.melds[mi], ids);
+    if (!next) fail("Those cards don't fit that meld.");
+    removeFromHand(s, pid, ids);
+    s.melds[mi] = next;
+    log(s, now, nameOf(s, pid) + " played " + ids.map(label).join(" ") + " onto " + nameOf(s, next.owner) + "'s meld.");
+    return checkOut(s, pid, now);
+  }
+  // Swap a real card for a joker, then the joker must go straight onto another meld
+  function swapJoker(s, pid, meldId, cardId, targetId, now) {
+    requireTurn(s, pid, ["play"]);
+    if (!s.down[pid]) fail("Go down before you swap a joker.");
+    if (meldId === targetId) fail("The joker has to go onto a different meld.");
+    const mi = s.melds.findIndex(m => m.id === meldId), ti = s.melds.findIndex(m => m.id === targetId);
+    if (mi < 0 || ti < 0) fail("That meld isn't on the table.");
+    const slot = jokerSlotFor(s.melds[mi], cardId);
+    if (slot < 0) fail("That card can't replace a joker in that meld.");
+    if (!s.hands[pid].includes(cardId)) fail("That card isn't in your hand.");
+    const jokerId = s.melds[mi].cards[slot];
+    const target = tryAddToMeld(s.melds[ti], [jokerId]);
+    if (!target) fail("The joker doesn't fit on that meld.");
+    removeFromHand(s, pid, [cardId]);
+    const from = Object.assign({}, s.melds[mi], { cards: s.melds[mi].cards.slice() });
+    from.cards[slot] = cardId;
+    s.melds[mi] = from; s.melds[ti] = target;
+    log(s, now, nameOf(s, pid) + " swapped the " + label(cardId) + " for a joker and moved it to another meld.");
+    return checkOut(s, pid, now);
+  }
+
+  /* ---------- Discarding and passing the turn left ---------- */
+  function discard(s, pid, cardId, now) {
+    requireTurn(s, pid, ["opening", "play"]);
+    const hand = s.hands[pid];
+    if (!hand.includes(cardId)) fail("That card isn't in your hand.");
+    // Guess (not in rulebook): if that card is your very last one, you may discard it to go out
+    if (cardId === s.turn.picked && hand.length > 1) fail("You can't discard the card you just picked up.");
+    removeFromHand(s, pid, [cardId]);
+    s.discard.push(cardId);
+    log(s, now, nameOf(s, pid) + " discarded the " + label(cardId) + ".");
+    if (!hand.length) return endRound(s, pid, now);
+    const seat = (s.turn.seat + 1) % s.players.length;
+    s.turn = { seat, stage: "draw", picked: null, drawn: null, discarder: pid, deadline: now + TURN_SECONDS * 1000 };
+    s.takeCalls = [];
+    return s;
+  }
+  function checkOut(s, pid, now) { return s.hands[pid].length ? s : endRound(s, pid, now); }
+
+  /* ---------- Turn timer runs out ----------
+     Decision: if you haven't drawn, you draw from the face-down pile (so any TAKE call goes through),
+     then you discard the card you just drew (or, on the dealer's opening, your highest-scoring
+     non-joker). Nothing else you had planned is played. */
+  function timeout(s, now) {
+    if (s.phase !== "playing" || !s.turn || now < s.turn.deadline) fail("not yet");
+    const pid = current(s);
+    log(s, now, "Time ran out for " + nameOf(s, pid) + ".");
+    if (s.turn.stage === "draw") drawDeck(s, pid, now);
+    const hand = s.hands[pid];
+    let pick = s.turn.drawn != null && hand.includes(s.turn.drawn) && s.turn.drawn !== s.turn.picked ? s.turn.drawn : null;
+    if (pick == null) {
+      const options = hand.filter(id => id !== s.turn.picked && !isJoker(id));
+      const pool = options.length ? options : hand.filter(id => id !== s.turn.picked);
+      pick = (pool.length ? pool : hand).slice().sort((a, b) => points(b) - points(a))[0];
+    }
+    return discard(s, pid, pick, now);
+  }
+
+  /* ---------- Scoring: everyone else counts the cards left in hand ---------- */
+  function endRound(s, winner, now) {
+    const pts = {};
+    s.players.forEach(p => {
+      pts[p.pid] = p.pid === winner ? 0 : s.hands[p.pid].reduce((a, id) => a + points(id), 0);
+      s.scores[p.pid] = (s.scores[p.pid] || []).concat(pts[p.pid]);
+    });
+    s.lastRound = { round: s.round, winner, points: pts };
+    s.phase = "roundOver"; s.turn = null; s.takeCalls = [];
+    log(s, now, nameOf(s, winner) + " went out and won round " + s.round + ".");
+    return s;
+  }
+  function total(s, pid) { return (s.scores[pid] || []).reduce((a, b) => a + b, 0); }
+  function nextRound(s, now) {
+    if (s.phase !== "roundOver") fail("The round isn't over yet.");
+    if (s.round >= ROUNDS.length) { s.phase = "gameOver"; log(s, now, "Game over."); return s; }
+    s.round++; s.dealer = (s.dealer + 1) % s.players.length;   // deal moves one seat left
+    return deal(s, now);
+  }
+  function backToLobby(s, now) {
+    const t = newTable(); t.players = s.players; t.seq = s.seq; log(t, now, "Back at the lobby.");
+    return t;
+  }
+  function winners(s) {
+    const totals = s.players.map(p => total(s, p.pid));
+    const best = Math.min(...totals);
+    return s.players.filter((p, i) => totals[i] === best).map(p => p.pid);   // ties all win
+  }
+
+  return { ROUNDS, SUIT_SYMBOL, card, isJoker, label, rankLabel, points, shuffle, validSet, arrangeRun, extendRun,
+    tryAddToMeld, jokerSlotFor, meldSpotLabel, seatOf, nameOf, current, goalText, canTake, total, winners,
+    newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
+    timeout, nextRound, backToLobby };
+})();
+/* ENGINE-END */
+
+/* =====================================================================
+   3. THIS PHONE — which seat(s) this phone plays, remembered between visits.
+   A phone can also hold extra "test players" so one person can try the game alone.
+   ===================================================================== */
+const local = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+};
+let myPids = local.get("sevens.myPids", []);
+let activePid = local.get("sevens.active", myPids[0] || null);
+function newPid() { return "p" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); }
+function savePids() { local.set("sevens.myPids", myPids); local.set("sevens.active", activePid); }
+function adoptPid(pid, makeActive = true) { if (!myPids.includes(pid)) myPids.push(pid); if (makeActive || !activePid) activePid = pid; savePids(); }
+
+/* =====================================================================
+   4. SHARED TABLE — the game lives in one shared record that every
+   phone watches live. Each move reads the latest state, applies one
+   rule-checked action, and saves it, so two phones can't overwrite
+   each other. Two interchangeable backends:
+     • Firebase (when FIREBASE_CONFIG is filled in): a plain web app, no Claude account needed
+     • claude.ai's shared database (when this page is opened as a Claude artifact)
+   ===================================================================== */
+let state = null, loaded = false, slow = false, dbProblem = null, busy = false;
+let backend = null;   // { subscribe(onState, onError), transact(fn) }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clone = o => JSON.parse(JSON.stringify(o));
+
+/* ---------- Backend A: Google Firebase Realtime Database ---------- */
+function loadScript(src) {
+  return new Promise((ok, bad) => { const el = document.createElement("script"); el.src = src; el.onload = ok; el.onerror = () => bad(new Error("Couldn't load " + src)); document.head.append(el); });
+}
+// Firebase drops empty lists and null values, so put them back before the rules engine sees the state
+function normalize(s) {
+  if (!s) return null;
+  const base = Engine.newTable();
+  for (const k of Object.keys(base)) if (s[k] === undefined) s[k] = base[k];
+  for (const k of ["players", "deck", "discard", "melds", "takeCalls", "log"]) if (!Array.isArray(s[k])) s[k] = s[k] ? Object.values(s[k]) : [];
+  s.melds.forEach(m => { m.cards = m.cards || []; });
+  s.players.forEach(p => {
+    s.hands[p.pid] = s.hands[p.pid] || []; s.scores[p.pid] = s.scores[p.pid] || [];
+    if (s.down[p.pid] === undefined) s.down[p.pid] = false; if (s.takes[p.pid] === undefined) s.takes[p.pid] = 0;
+  });
+  if (s.turn) for (const k of ["picked", "drawn", "discarder"]) if (s.turn[k] === undefined) s.turn[k] = null;
+  return s;
+}
+async function firebaseBackend() {
+  await loadScript("https://www.gstatic.com/firebasejs/" + FIREBASE_SDK_VERSION + "/firebase-app-compat.js");
+  await loadScript("https://www.gstatic.com/firebasejs/" + FIREBASE_SDK_VERSION + "/firebase-database-compat.js");
+  firebase.initializeApp(FIREBASE_CONFIG);
+  const ref = firebase.database().ref("tables/" + TABLE_ID);
+  return {
+    subscribe(onState, onError) { ref.on("value", snap => onState(normalize(snap.val())), err => onError(err.code || "unavailable")); },
+    // A Firebase transaction re-runs our action if another phone saved first, so moves never collide
+    async transact(fn) {
+      let ruleError = null;
+      const res = await ref.transaction(cur => {
+        ruleError = null;
+        try {
+          const before = normalize(cur ? clone(cur) : null) || Engine.newTable();
+          const after = fn(clone(before), Date.now());
+          after.seq = (before.seq || 0) + 1;
+          return after;
+        } catch (e) { ruleError = e; return; }   // returning nothing cancels the save
+      }, undefined, false);
+      if (ruleError) throw ruleError;
+      if (!res.committed) throw new Error("The table is busy. Try again in a moment.");
+      return normalize(res.snapshot.val());
+    },
+  };
+}
+
+/* ---------- Backend B: claude.ai artifact database (short lock, then read-change-save) ---------- */
+async function claudeBackend() {
+  for (let i = 0; i < 30 && !(window.claude && window.claude.use); i++) await sleep(100);
+  const db = window.claude && window.claude.use ? await window.claude.use("db") : null;
+  if (!db) return null;
+  const gameRef = db.doc("tables/" + TABLE_ID), lockRef = db.doc("locks/" + TABLE_ID), holderId = newPid();
+  return {
+    subscribe(onState, onError) {
+      gameRef.onSnapshot(snap => onState(snap.exists ? clone(snap.data()) : null), err => onError(err.code || "unavailable"));
+    },
+    async transact(fn) {
+      let got = false;
+      for (let i = 0; i < 25 && !got; i++) {
+        got = (await lockRef.acquire({ holder: holderId, ttlMs: 1500 })).acquired;
+        if (!got) await sleep(150 + Math.random() * 150);
+      }
+      if (!got) throw new Error("The table is busy. Try again in a moment.");
+      const snap = await gameRef.get();
+      const before = snap.exists ? clone(snap.data()) : Engine.newTable();
+      const after = fn(clone(before), Date.now());
+      after.seq = (before.seq || 0) + 1;
+      try { await gameRef.set(after); }
+      catch (e) { if (e && e.code === "invalid_argument") throw new Error("This phone can't save moves. Ask Max to share the game with you as an Editor."); throw e; }
+      return after;
+    },
+  };
+}
+
+/* ---------- Connect to whichever backend is available, then watch the table live ---------- */
+async function connect() {
+  try { backend = FIREBASE_CONFIG ? await firebaseBackend() : await claudeBackend(); }
+  catch (e) { backend = null; }
+  if (!backend) { dbProblem = FIREBASE_CONFIG ? "offline" : "nodb"; render(); return; }
+  const slowTimer = setTimeout(() => { if (!loaded) { slow = true; render(); } }, 10000);
+  backend.subscribe(s => { clearTimeout(slowTimer); slow = false; loaded = true; state = s; onStateChange(); },
+    code => { clearTimeout(slowTimer); dbProblem = code; render(); });
+  setInterval(tick, 1000);
+}
+
+// Run one game action against the latest shared state
+async function act(fn, opts = {}) {
+  if (busy || !backend) return false;
+  busy = true; render();
+  try { state = await backend.transact(fn); return true; }
+  catch (e) { if (!opts.quiet) showToast((e && e.message) || "Something went wrong. Try again."); return false; }
+  finally { busy = false; render(); }
+}
+
+/* =====================================================================
+   5. SCREEN STATE — things only this phone cares about
+   (selected cards, the go-down builder, which meld you tapped).
+   ===================================================================== */
+const ui = {
+  selected: [],                         // card ids selected in your hand
+  acesHigh: local.get("sevens.acesHigh", false), // hand is always grouped by suit; this puts aces at the top or bottom of each suit
+  builder: null,                        // { groups: [{type, cards}] } while building melds to go down
+  target: null,                         // meld id you tapped
+  swap: null,                           // { meldId, cardId } after choosing "Swap for joker"
+  menu: false, confirmEnd: false, toast: null, toastTimer: null, lastTurnKey: null, timeoutBusy: false,
+};
+function showToast(msg) { ui.toast = msg; clearTimeout(ui.toastTimer); ui.toastTimer = setTimeout(() => { ui.toast = null; render(); }, 3500); render(); }
+function resetSelection() { ui.selected = []; ui.builder = null; ui.target = null; ui.swap = null; }
+const me = () => activePid;
+const mySeats = () => (state ? state.players.filter(p => myPids.includes(p.pid)) : []);
+
+// When the turn moves, clear selections; on a phone holding several test players, follow the turn
+function onStateChange() {
+  if (state && state.phase === "playing" && state.turn) {
+    const key = state.round + ":" + state.turn.seat + ":" + state.turn.stage;
+    if (key !== ui.lastTurnKey) {
+      const turnPid = Engine.current(state);
+      if (ui.lastTurnKey && ui.lastTurnKey.split(":")[1] !== String(state.turn.seat)) resetSelection();
+      if (myPids.includes(turnPid) && mySeats().length > 1 && activePid !== turnPid) { activePid = turnPid; savePids(); resetSelection(); }
+      ui.lastTurnKey = key;
+    }
+  } else { ui.lastTurnKey = null; }
+  if (state && activePid && Engine.seatOf(state, activePid) < 0) {
+    const mine = mySeats(); if (mine.length) { activePid = mine[0].pid; savePids(); }
+  }
+  // drop selected cards that left the hand
+  const hand = state && state.hands && state.hands[me()] || [];
+  ui.selected = ui.selected.filter(id => hand.includes(id));
+  render();
+}
+
+// Every second: update the clock, and if the player whose turn it is has run out of time, act for them
+function tick() {
+  const el = document.getElementById("timer");
+  if (state && state.phase === "playing" && state.turn) {
+    const left = Math.max(0, Math.ceil((state.turn.deadline - Date.now()) / 1000));
+    if (el) { el.textContent = fmtTime(left); el.classList.toggle("low", left <= 15); }
+    const isMine = myPids.includes(Engine.current(state));
+    const grace = isMine ? 0 : OTHER_PLAYERS_TIMEOUT_GRACE_MS + Math.random() * 2000;
+    if (!ui.timeoutBusy && Date.now() > state.turn.deadline + grace) {
+      ui.timeoutBusy = true;
+      const seq = state.seq;
+      act((s, now) => { if (s.seq !== seq) throw new Error("stale"); return Engine.timeout(s, now); }, { quiet: true }).finally(() => { ui.timeoutBusy = false; });
+    }
+  }
+}
+function fmtTime(sec) { return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); }
+
+/* =====================================================================
+   6. DRAWING THE SCREEN — small helpers, then one function per screen.
+   All names typed by players are set as text, never as HTML.
+   ===================================================================== */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "text") el.textContent = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+
+// One playing card. opts: size ("big" | "mini"), selected, onclick, as (what a joker stands for), fresh
+function cardEl(id, opts = {}) {
+  const c = Engine.card(id);
+  const cls = ["card", opts.size, c.joker ? "joker" : "", c.suit === "H" || c.suit === "D" ? "red" : "", opts.selected ? "sel" : "", opts.fresh ? "fresh" : ""].filter(Boolean).join(" ");
+  const tag = opts.onclick ? "button" : "div";
+  const el = h(tag, { class: cls, onclick: opts.onclick, "aria-label": Engine.label(id), "aria-pressed": opts.onclick ? String(!!opts.selected) : null },
+    h("span", { class: "r", text: c.joker ? "JOKER" : Engine.rankLabel(c.rank) }),
+    h("span", { class: "s", text: c.joker ? "★" : Engine.SUIT_SYMBOL[c.suit] }));
+  if (c.joker && opts.as) el.append(h("span", { class: "as", text: "= " + opts.as }));
+  return el;
+}
+function backEl(count) { return h("div", { class: "card big back", "aria-label": count + " cards in the draw pile" }, h("span", { class: "r", text: String(count) })); }
+
+let nameInput = null; // kept across redraws so typing isn't interrupted
+function render() {
+  const app = document.getElementById("app");
+  const scrollY = window.scrollY;
+  app.replaceChildren();
+  if (dbProblem === "nodb") app.append(screenMessage("Open this game from its claude.ai link", "The shared table only works inside claude.ai while you're signed in. Ask Max for the link."));
+  else if (dbProblem === "offline") app.append(screenMessage("Can't reach the table", "Check that you're online, then reload the page."));
+  else if (dbProblem) app.append(screenMessage("Can't reach the table", "Your access to the shared table stopped working (" + dbProblem + "). Reload the page to try again."));
+  else if (!loaded) app.append(screenMessage(slow ? "Still connecting…" : "Connecting to the table…", slow ? "The table can't be reached yet. Check your connection; this page keeps trying." : ""));
+  else if (!state || state.phase === "lobby") app.append(screenLobby());
+  else if (Engine.seatOf(state, me()) < 0 && !ui.watching) app.append(screenWhoAreYou());
+  else app.append(...screenGame());
+  if (ui.toast) app.append(h("div", { class: "toast", role: "status", text: ui.toast }));
+  window.scrollTo(0, scrollY);
+  tick();
+}
+function screenMessage(title, body) {
+  return h("div", { class: "lobby" }, h("h1", { text: "Sevens" }), h("h2", { text: title }), body ? h("p", { class: "tag", text: body }) : null);
+}
+
+/* ---------- Lobby: sit down, then start ---------- */
+function screenLobby() {
+  const s = state || Engine.newTable();
+  const seated = Engine.seatOf(s, me()) >= 0;
+  if (!nameInput) {
+    nameInput = h("input", { type: "text", id: "name", placeholder: "Your name", maxlength: "20", autocomplete: "nickname" });
+    nameInput.value = local.get("sevens.name", "");
+  }
+  const sit = async (asTest) => {
+    const name = nameInput.value.trim();
+    if (!name) { showToast("Type a name first."); return; }
+    const pid = asTest || !activePid || !myPids.length ? newPid() : activePid;
+    if (!asTest) local.set("sevens.name", name);
+    const ok = await act((st, now) => Engine.join(st, pid, name, now));
+    if (ok) { adoptPid(pid, !asTest); if (asTest) nameInput.value = ""; render(); }
+  };
+  const seats = [];
+  for (let i = 0; i < MAX_PLAYERS; i++) {
+    const p = s.players[i];
+    if (!p) { seats.push(h("div", { class: "seat emptyseat" }, h("span", { class: "n", text: "Empty seat" }))); continue; }
+    const mine = myPids.includes(p.pid);
+    seats.push(h("div", { class: "seat" },
+      h("span", { class: "n", text: p.name }),
+      mine ? h("span", { class: "badge me", text: p.pid === me() ? "You" : "This phone" }) : null,
+      h("button", { class: "btn ghost", "aria-label": "Remove " + p.name, onclick: () => act((st, now) => Engine.leave(st, p.pid, now)) }, "Remove")));
+  }
+  return h("div", { class: "lobby" },
+    h("div", {}, h("h1", { text: "Sevens" }), h("p", { class: "tag", text: "Seven rounds, two decks, four jokers. Everyone sits down here, then anyone can deal." })),
+    h("div", { class: "seats" }, seats),
+    h("div", { class: "row" }, nameInput,
+      h("button", { class: "btn primary", disabled: busy, onclick: () => sit(false) }, seated ? "Change my name" : "Sit down")),
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", disabled: busy || s.players.length < MIN_PLAYERS, onclick: () => act((st, now) => Engine.startGame(st, now)) },
+        s.players.length < MIN_PLAYERS ? "Waiting for players" : "Deal round 1 (" + s.players.length + " players)")),
+    h("button", { class: "btn link", onclick: () => sit(true) }, "Add a test player on this phone (for trying the game alone)"),
+    h("p", { class: "muted small", text: "Turn timer: " + TURN_SECONDS + " seconds. When time runs out you automatically draw from the pile and discard that card." }));
+}
+
+/* ---------- Joining mid-game from a new phone ---------- */
+function screenWhoAreYou() {
+  return h("div", { class: "lobby" },
+    h("h1", { text: "Sevens" }),
+    h("h2", { text: "A game is in progress. Which player are you?" }),
+    h("div", { class: "seats" }, state.players.map(p => h("button", { class: "seat", onclick: () => { adoptPid(p.pid); resetSelection(); render(); } }, h("span", { class: "n", text: p.name }), h("span", { class: "muted", text: "Play as" })))),
+    h("button", { class: "btn link", onclick: () => { ui.watching = true; render(); } }, "Just watch"));
+}
+
+/* ---------- The game table ---------- */
+function screenGame() {
+  const s = state, my = me(), seated = Engine.seatOf(s, my) >= 0;
+  const req = Engine.ROUNDS[Math.max(0, s.round - 1)];
+  const turnPid = Engine.current(s);
+  const out = [];
+
+  // Top bar: round, goal, clock, menu
+  out.push(h("div", { class: "top" },
+    h("div", { class: "round" }, h("h1", { text: "Round " + s.round + " of 7" }), h("div", { class: "goal", text: "Go down with " + Engine.goalText(req) })),
+    s.phase === "playing" ? h("div", { class: "timer", id: "timer", "aria-label": "Time left this turn", text: "" }) : null,
+    h("button", { class: "iconbtn", "aria-label": "Menu", onclick: () => { ui.menu = true; render(); } }, "⋯")));
+
+  // Players strip
+  // Players strip: one equal-width tile per player so everyone fits on screen at once.
+  // Each tile: name (underlined = you, gold border = whose turn), cards in hand, total points,
+  // TAKEs left as red dots, and a DOWN tag once they've gone down.
+  const strip = h("div", { class: "players" }, s.players.map(p => {
+    const cards = (s.hands[p.pid] || []).length, takesLeft = MAX_TAKES_PER_ROUND - (s.takes[p.pid] || 0);
+    const pips = h("div", { class: "pips", "aria-label": takesLeft + " TAKEs left" });
+    for (let i = 0; i < MAX_TAKES_PER_ROUND; i++) pips.append(h("span", { class: i < takesLeft ? "" : "used", text: "●" }));
+    return h("div", { class: "pchip" + (p.pid === turnPid ? " turn" : "") + (p.pid === my ? " me" : ""), "aria-label": p.name + (p.pid === my ? " (you)" : "") + ", " + cards + " cards, " + Engine.total(s, p.pid) + " points" },
+      h("div", { class: "nm", text: p.name }),
+      h("div", { class: "cnt" }, String(cards), h("span", { class: "unit", text: " cards" })),
+      h("div", { class: "meta", text: Engine.total(s, p.pid) + " pts" }),
+      s.down[p.pid] ? h("span", { class: "badge", text: "Down" }) : pips);
+  }));
+  strip.style.setProperty("--seats", String(s.players.length));
+  out.push(strip);
+
+  // Table: status line, piles, melds, recent moves
+  const table = h("div", { class: "table" });
+  table.append(statusLine(s, my));
+  const top = s.discard[s.discard.length - 1];
+  const myDraw = s.phase === "playing" && turnPid === my && s.turn.stage === "draw";
+  table.append(h("div", { class: "piles" },
+    h(myDraw ? "button" : "div", { class: "pile", onclick: myDraw ? () => act((st, now) => Engine.drawDeck(st, my, now)) : null, "aria-label": myDraw ? "Draw from the pile" : null },
+      backEl(s.deck.length), h("span", { class: "cap", text: "Draw pile" })),
+    h(myDraw && top != null ? "button" : "div", { class: "pile", onclick: myDraw && top != null ? () => act((st, now) => Engine.drawDiscard(st, my, now)) : null, "aria-label": myDraw ? "Take the discard" : null },
+      top != null ? cardEl(top, { size: "big" }) : h("div", { class: "card big", style: "opacity:.25" }), h("span", { class: "cap", text: "Discard (" + s.discard.length + ")" }))));
+  table.append(meldsView(s, my));
+  const recent = s.log.slice(-4).reverse();
+  table.append(h("div", { class: "log", "aria-live": "polite" }, recent.map(l => h("div", { text: l.m }))));
+  out.push(table);
+
+  if (seated && s.phase === "playing") out.push(dock(s, my));
+  if (s.phase === "roundOver" || s.phase === "gameOver") out.push(scoreSheet(s));
+  if (ui.menu) out.push(menuSheet(s));
+  return out;
+}
+
+// One line telling you what's happening and what you can do
+function statusLine(s, my) {
+  if (s.phase !== "playing") return h("div", { class: "status", text: "Round over." });
+  const turnPid = Engine.current(s), tn = Engine.nameOf(s, turnPid), top = s.discard[s.discard.length - 1];
+  const mine = turnPid === my, st = s.turn.stage;
+  if (st === "draw" && s.takeCalls.length) {
+    const caller = Engine.nameOf(s, s.takeCalls[0]);
+    if (mine) return h("div", { class: "status alert" }, h("b", { text: caller }), " called TAKE on the " + Engine.label(top) + ". Take the discard to keep it, or draw from the pile to let " + caller + " have it.");
+    return h("div", { class: "status alert" }, h("b", { text: caller }), " called TAKE on the " + Engine.label(top) + ". Waiting for " + tn + " to decide.");
+  }
+  if (mine) {
+    if (st === "opening") return h("div", { class: "status" }, h("b", { text: "Your deal." }), " Start the round by discarding one card.");
+    if (st === "draw") return h("div", { class: "status" }, h("b", { text: "Your turn." }), " Draw from the pile or take the discard.");
+    if (ui.swap) return h("div", { class: "status" }, h("b", { text: "Now tap the meld" }), " where the joker should go.");
+    return h("div", { class: "status" }, h("b", { text: "Your turn." }), s.down[my] ? " Play onto any meld, then discard." : " Go down if you can, then discard one card.");
+  }
+  return h("div", { class: "status" }, h("b", { text: tn }), st === "opening" ? " is opening the round." : st === "draw" ? " is drawing." : " is playing.");
+}
+
+// Melds on the table, grouped by who laid them. Tap one to target it.
+function meldsView(s, my) {
+  if (!s.melds.length) return h("div", { class: "empty-table", text: "No melds on the table yet." });
+  const wrap = h("div", { class: "melds" });
+  s.players.forEach(p => {
+    const ms = s.melds.filter(m => m.owner === p.pid);
+    if (!ms.length) return;
+    wrap.append(h("div", {}, h("div", { class: "owner", text: p.pid === my ? "Your melds" : p.name + "'s melds" }),
+      h("div", { class: "meldlist" }, ms.map(m => h("button", {
+        class: "meld" + (ui.target === m.id ? " target" : ""), "aria-label": (m.type === "set" ? "Set " : "Run ") + m.cards.map(Engine.label).join(" "),
+        onclick: () => onMeldTap(m),
+      }, m.cards.map((id, i) => cardEl(id, { size: "mini", as: Engine.isJoker(id) ? Engine.meldSpotLabel(m, i) : null })), h("span", { class: "kind", text: m.type }))))));
+  });
+  return wrap;
+}
+function onMeldTap(m) {
+  const s = state, my = me();
+  if (ui.swap) {
+    const { meldId, cardId } = ui.swap; ui.swap = null; ui.target = null;
+    if (m.id === meldId) { showToast("Pick a different meld for the joker."); return; }
+    act((st, now) => Engine.swapJoker(st, my, meldId, cardId, m.id, now)).then(ok => { if (ok) ui.selected = []; render(); });
+    return;
+  }
+  ui.target = ui.target === m.id ? null : m.id;
+  render();
+}
+
+// Your hand plus the buttons for what you can do right now
+function dock(s, my) {
+  const hand = (s.hands[my] || []).slice();
+  const staged = ui.builder ? ui.builder.groups.flatMap(g => g.cards) : [];
+  const shown = sortHand(hand.filter(id => !staged.includes(id)));
+  const turnPid = Engine.current(s), mine = turnPid === my, st = s.turn.stage;
+  const sel = ui.selected;
+  const d = h("div", { class: "dock" });
+  const btns = h("div", { class: "row" });
+
+  if (ui.builder) d.append(builderView(s, my));
+
+  if (mine && st === "draw") {
+    const top = s.discard[s.discard.length - 1];
+    btns.append(
+      h("button", { class: "btn primary", disabled: busy, onclick: () => act((st2, now) => Engine.drawDeck(st2, my, now)) }, s.takeCalls.length ? "Draw from pile (let them TAKE)" : "Draw from pile"),
+      top != null ? h("button", { class: "btn", disabled: busy, onclick: () => act((st2, now) => Engine.drawDiscard(st2, my, now)) }, (s.takeCalls.length ? "No, I want the " : "Take the ") + Engine.label(top)) : null);
+  } else if (mine && (st === "opening" || st === "play") && !ui.builder) {
+    const target = ui.target && s.melds.find(m => m.id === ui.target);
+    if (st === "play" && s.down[my] && target && sel.length) {
+      const fits = !!Engine.tryAddToMeld(target, sel);
+      btns.append(h("button", { class: "btn primary", disabled: busy || !fits, onclick: () => act((st2, now) => Engine.addToMeld(st2, my, target.id, sel.slice(), now)).then(ok => { if (ok) { ui.selected = []; ui.target = null; render(); } }) }, fits ? "Add " + sel.length + " to that meld" : "Doesn't fit that meld"));
+      if (sel.length === 1 && Engine.jokerSlotFor(target, sel[0]) >= 0)
+        btns.append(h("button", { class: "btn", onclick: () => { ui.swap = { meldId: target.id, cardId: sel[0] }; ui.target = null; render(); } }, "Swap for joker"));
+    }
+    if (st === "play" && !s.down[my]) btns.append(h("button", { class: "btn", onclick: () => { ui.builder = { groups: [] }; ui.target = null; render(); } }, "Go down…"));
+    const discardable = sel.length === 1 && !(sel[0] === s.turn.picked && hand.length > 1);
+    btns.append(h("button", { class: "btn " + (sel.length === 1 ? "primary" : ""), disabled: busy || !discardable, onclick: () => act((st2, now) => Engine.discard(st2, my, sel[0], now)).then(ok => { if (ok) resetSelection(); render(); }) },
+      sel.length === 1 && sel[0] === s.turn.picked && hand.length > 1 ? "Can't discard the card you picked up" : sel.length === 1 ? "Discard " + Engine.label(sel[0]) : "Select 1 card to discard"));
+    if (ui.swap) btns.append(h("button", { class: "btn ghost", onclick: () => { ui.swap = null; render(); } }, "Cancel swap"));
+  } else if (!mine) {
+    if (Engine.canTake(s, my)) {
+      const top = s.discard[s.discard.length - 1];
+      btns.append(h("button", { class: "btn take", disabled: busy, onclick: () => act((st2, now) => Engine.callTake(st2, my, now)) }, "TAKE the " + Engine.label(top) + " (" + (MAX_TAKES_PER_ROUND - (s.takes[my] || 0)) + " left)"));
+    } else if (st === "draw" && s.takeCalls.includes(my)) {
+      btns.append(h("div", { class: "muted small", text: s.takeCalls[0] === my ? "You called TAKE. Waiting for " + Engine.nameOf(s, turnPid) + "." : "You called TAKE, but " + Engine.nameOf(s, s.takeCalls[0]) + " called first." }));
+    }
+  }
+
+  d.append(h("div", { class: "handhead" },
+    h("span", { text: "Your hand · " + hand.length + " cards" + (sel.length ? " · " + sel.length + " selected" : "") }),
+    h("button", { class: "btn link", onclick: () => { ui.acesHigh = !ui.acesHigh; local.set("sevens.acesHigh", ui.acesHigh); render(); } }, ui.acesHigh ? "Put aces low" : "Put aces high")));
+  d.append(h("div", { class: "hand" }, shown.map(id => cardEl(id, {
+    selected: sel.includes(id), fresh: id === s.turn.drawn || id === s.turn.picked,
+    onclick: () => { ui.selected = sel.includes(id) ? sel.filter(x => x !== id) : sel.concat(id); render(); },
+  }))));
+  if (btns.childNodes.length) d.append(btns);
+  return d;
+}
+// Sort the hand: suits kept together (♠ ♥ ♣ ♦, alternating colors), lowest to highest rank inside each suit, jokers last
+function sortHand(ids) {
+  const suitOrder = { S: 0, H: 1, C: 2, D: 3 };
+  const rankValue = c => (c.rank === 1 && ui.acesHigh ? 14 : c.rank);
+  return ids.sort((a, b) => {
+    const A = Engine.card(a), B = Engine.card(b);
+    if (A.joker || B.joker) return (A.joker - B.joker) || a - b;
+    return (suitOrder[A.suit] - suitOrder[B.suit]) || (rankValue(A) - rankValue(B)) || a - b;
+  });
+}
+
+// Building the round's melds before going down (nothing is saved until "Lay them down")
+function builderView(s, my) {
+  const req = Engine.ROUNDS[s.round - 1], g = ui.builder.groups, sel = ui.selected;
+  const sets = g.filter(x => x.type === "set").length, runs = g.filter(x => x.type === "run").length;
+  const ready = sets === req.sets && runs === req.runs;
+  const stage = type => {
+    const ok = type === "set" ? Engine.validSet(sel) : !!Engine.arrangeRun(sel);
+    if (!ok) { showToast(type === "set" ? "A set is 3+ cards of the same rank (jokers wild)." : "A run is 4+ cards in a row of one suit (jokers wild)."); return; }
+    const cards = type === "run" ? Engine.arrangeRun(sel).cards : sel.slice();
+    g.push({ type, cards }); ui.selected = []; render();
+  };
+  return h("div", { class: "builder" },
+    h("div", { class: "small" }, h("b", { text: "Go down: " }), "need " + Engine.goalText(req) + ". You have " + sets + " set" + (sets === 1 ? "" : "s") + " and " + runs + " run" + (runs === 1 ? "" : "s") + ". Select cards below, then make a set or run."),
+    g.length ? h("div", { class: "groups" }, g.map((grp, i) => h("button", { class: "meld", "aria-label": "Remove this " + grp.type, onclick: () => { g.splice(i, 1); render(); } },
+      grp.cards.map(id => cardEl(id, { size: "mini" })), h("span", { class: "kind", text: grp.type + " ✕" })))) : null,
+    h("div", { class: "row" },
+      h("button", { class: "btn", disabled: sel.length < 3 || sets >= req.sets, onclick: () => stage("set") }, "Make set"),
+      h("button", { class: "btn", disabled: sel.length < 4 || runs >= req.runs, onclick: () => stage("run") }, "Make run")),
+    h("div", { class: "row" },
+      h("button", { class: "btn primary", disabled: !ready || busy, onclick: () => act((st, now) => Engine.goDown(st, my, g.map(x => ({ type: x.type, cards: x.cards })), now)).then(ok => { if (ok) { ui.builder = null; ui.selected = []; } render(); }) }, "Lay them down"),
+      h("button", { class: "btn ghost", onclick: () => { ui.builder = null; render(); } }, "Cancel")));
+}
+
+/* ---------- Round results and final standings ---------- */
+function scoreSheet(s) {
+  const lr = s.lastRound, over = s.phase === "gameOver";
+  const win = over ? Engine.winners(s) : [];
+  const rows = s.players.map(p => ({ p, last: lr ? lr.points[p.pid] : 0, tot: Engine.total(s, p.pid) })).sort((a, b) => a.tot - b.tot);
+  const title = over ? (win.length > 1 ? "Tie! " : "") + win.map(pid => Engine.nameOf(s, pid)).join(" & ") + (win.length > 1 ? " win" : " wins") : lr ? Engine.nameOf(s, lr.winner) + " went out" : "Round over";
+  return h("div", { class: "overlay" }, h("div", { class: "sheet", role: "dialog", "aria-label": "Scores" },
+    h("h2", { text: title }),
+    h("p", { class: "muted", text: over ? "Final totals after 7 rounds. Lowest score wins." : "Round " + s.round + " of 7 is done. Points are the cards left in each hand." }),
+    h("table", { class: "scores" },
+      h("thead", {}, h("tr", {}, h("th", { text: "Player" }), h("th", { class: "num", text: over ? "Last round" : "This round" }), h("th", { class: "num", text: "Total" }))),
+      h("tbody", {}, rows.map(r => h("tr", {}, h("td", { text: r.p.name }), h("td", { class: "num", text: String(r.last) }), h("td", { class: "num", text: String(r.tot) }))))),
+    over
+      ? h("button", { class: "btn primary", disabled: busy, onclick: () => act((st, now) => Engine.backToLobby(st, now)) }, "Back to the lobby")
+      : h("button", { class: "btn primary", disabled: busy, onclick: () => act((st, now) => Engine.nextRound(st, now)) }, s.round >= 7 ? "See final results" : "Deal round " + (s.round + 1))));
+}
+
+/* ---------- Menu: switch test players, end the game ---------- */
+function menuSheet(s) {
+  const mine = mySeats();
+  return h("div", { class: "overlay", onclick: e => { if (e.target === e.currentTarget) { ui.menu = false; ui.confirmEnd = false; render(); } } },
+    h("div", { class: "sheet", role: "dialog", "aria-label": "Menu" },
+      h("h2", { text: "Menu" }),
+      mine.length > 1 ? h("div", { class: "seats" }, h("div", { class: "muted small", text: "Players on this phone" }),
+        mine.map(p => h("button", { class: "seat", onclick: () => { activePid = p.pid; savePids(); resetSelection(); ui.menu = false; render(); } }, h("span", { class: "n", text: p.name }), p.pid === me() ? h("span", { class: "badge me", text: "Playing" }) : null))) : null,
+      h("p", { class: "muted small", text: "Turn timer: " + TURN_SECONDS + " seconds. When it runs out, the player automatically draws from the pile and discards that card." }),
+      ui.confirmEnd
+        ? h("div", { class: "row" }, h("span", { text: "End this game for everyone?" }),
+            h("button", { class: "btn take", onclick: () => { ui.menu = false; ui.confirmEnd = false; resetSelection(); act((st, now) => Engine.backToLobby(st, now)); } }, "Yes, end it"),
+            h("button", { class: "btn ghost", onclick: () => { ui.confirmEnd = false; render(); } }, "Keep playing"))
+        : h("button", { class: "btn", onclick: () => { ui.confirmEnd = true; render(); } }, "End game and go back to the lobby"),
+      h("button", { class: "btn ghost", onclick: () => { ui.menu = false; render(); } }, "Close")));
+}
+
+/* =====================================================================
+   7. START
+   ===================================================================== */
+render();
+connect();
+</script>
+
+</body>
+</html>
