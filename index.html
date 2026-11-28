@@ -67,9 +67,9 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .top .round { flex: 1; min-width: 0; }
 .top .round h1 { font-size: 20px; letter-spacing: -.01em; }
 .top .round .goal { font-size: 13px; color: var(--muted); }
-.timer { font-family: var(--font-display); font-weight: 800; font-size: 20px; font-variant-numeric: tabular-nums; padding: 6px 10px; border-radius: 10px; background: var(--felt-deep); border: 1px solid var(--felt-line); min-width: 64px; text-align: center; }
+.timer { font-family: var(--font-display); font-weight: 800; font-size: 18px; font-variant-numeric: tabular-nums; padding: 6px 10px; border-radius: 10px; background: var(--felt-deep); border: 1px solid var(--felt-line); min-width: 56px; text-align: center; }
 .timer.low { color: var(--danger); border-color: var(--danger); }
-.iconbtn { width: 44px; height: 44px; border-radius: 10px; border: 1px solid var(--felt-line); background: var(--felt-deep); font-size: 20px; line-height: 1; }
+.iconbtn { width: 42px; height: 44px; border-radius: 10px; border: 1px solid var(--felt-line); background: var(--felt-deep); font-size: 20px; line-height: 1; }
 
 /* ---------- Players strip ---------- */
 .players { display: grid; grid-template-columns: repeat(var(--seats, 5), minmax(0, 1fr)); gap: 5px; padding-bottom: 6px; } /* every player fits on one row, no side scrolling */
@@ -698,6 +698,8 @@ const mySeats = () => (state ? state.players.filter(p => myPids.includes(p.pid))
 
 // When the turn moves, clear selections; on a phone holding several test players, follow the turn
 function onStateChange() {
+  playSoundsFor(soundPrev, state);
+  soundPrev = state ? clone(state) : null;
   if (state && state.phase === "playing" && state.turn) {
     const key = state.round + ":" + state.turn.seat + ":" + state.turn.stage;
     if (key !== ui.lastTurnKey) {
@@ -723,6 +725,8 @@ function tick() {
     const left = Math.max(0, Math.ceil((state.turn.deadline - Date.now()) / 1000));
     if (el) { el.textContent = fmtTime(left); el.classList.toggle("low", left <= 15); }
     const isMine = myPids.includes(Engine.current(state));
+    // tick sound for each of the last 10 seconds of your own turn (once per second, however often this runs)
+    if (Engine.current(state) === me() && left > 0 && left <= 10 && ui.lastTickSec !== left) { ui.lastTickSec = left; Sound.play("tick"); }
     const grace = isMine ? 0 : OTHER_PLAYERS_TIMEOUT_GRACE_MS + Math.random() * 2000;
     if (!ui.timeoutBusy && Date.now() > state.turn.deadline + grace) {
       ui.timeoutBusy = true;
@@ -732,6 +736,74 @@ function tick() {
   }
 }
 function fmtTime(sec) { return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); }
+
+/* =====================================================================
+   5b. SOUNDS — short effects made in the browser (no sound files to load).
+   iPhones only allow sound after the first tap on the page, and the
+   ring/silent switch mutes web sounds, so the first tap "unlocks" audio.
+   ===================================================================== */
+const Sound = (() => {
+  let ctx = null, muted = local.get("sevens.muted", false);
+  // Create the audio engine on the first tap anywhere (required by iOS Safari)
+  function unlock() {
+    if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { ctx = null; } }
+    if (ctx && ctx.state === "suspended") ctx.resume();
+  }
+  ["touchend", "click", "keydown"].forEach(ev => document.addEventListener(ev, unlock, { capture: true }));
+  // One soft tone: frequency (Hz), start delay (s), length (s), wave shape, loudness
+  function tone(freq, at, len, type = "sine", vol = 0.18, slideTo = null) {
+    const t = ctx.currentTime + at, o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + len);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + len + 0.02);
+  }
+  // A short burst of noise, like a card sliding on felt
+  function swish(at, len, vol = 0.12) {
+    const t = ctx.currentTime + at, n = Math.floor(ctx.sampleRate * len), buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = buf; f.type = "bandpass"; f.frequency.value = 2500; g.gain.value = vol;
+    src.connect(f).connect(g).connect(ctx.destination); src.start(t);
+  }
+  // The game's sound effects
+  const effects = {
+    yourTurn: () => { tone(660, 0, 0.18); tone(880, 0.12, 0.28); },                       // two-note chime
+    draw: () => swish(0, 0.12, 0.10),                                                     // card slide
+    discard: () => { swish(0, 0.08, 0.14); tone(180, 0, 0.08, "triangle", 0.12); },       // card snap on table
+    take: () => { tone(520, 0, 0.12, "square", 0.08); tone(520, 0.15, 0.12, "square", 0.08); tone(780, 0.3, 0.2, "square", 0.08); }, // "TAKE!" call
+    goDown: () => { [523, 659, 784].forEach((f, i) => tone(f, i * 0.07, 0.4, "triangle", 0.12)); },       // rising chord
+    play: () => tone(988, 0, 0.09, "triangle", 0.1),                                      // click onto a meld
+    tick: () => tone(1200, 0, 0.05, "square", 0.05),                                      // last seconds of your turn
+    roundWin: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.12, 0.35, "triangle", 0.14)); }, // you went out
+    roundEnd: () => { tone(440, 0, 0.25, "sine", 0.12, 330); },                             // someone else went out
+    gameOver: () => { [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, i * 0.14, 0.4, "triangle", 0.14)); },
+  };
+  return {
+    play(name) { if (muted || !ctx || ctx.state !== "running" || !effects[name]) return; try { effects[name](); } catch (e) {} },
+    get muted() { return muted; },
+    toggle() { muted = !muted; local.set("sevens.muted", muted); unlock(); if (!muted) this.play("play"); },
+  };
+})();
+
+// Compare the table before and after a change and play the matching sound (at most one per change)
+let soundPrev = null;
+function playSoundsFor(prev, next) {
+  if (!prev || !next || (next.seq || 0) <= (prev.seq || 0)) return;
+  const my = me();
+  if (next.phase === "gameOver" && prev.phase !== "gameOver") return Sound.play("gameOver");
+  if (next.phase === "roundOver" && prev.phase === "playing") return Sound.play(next.lastRound && myPids.includes(next.lastRound.winner) ? "roundWin" : "roundEnd");
+  if (next.phase !== "playing" || prev.phase !== "playing") return;
+  if ((next.takeCalls || []).length > (prev.takeCalls || []).length) return Sound.play("take");
+  const pd = Object.keys(prev.down || {}).filter(k => prev.down[k]).length, nd = Object.keys(next.down || {}).filter(k => next.down[k]).length;
+  if (nd > pd) return Sound.play("goDown");
+  const meldCards = st => (st.melds || []).reduce((a, m) => a + m.cards.length, 0);
+  if (meldCards(next) > meldCards(prev)) return Sound.play("play");
+  const turnPid = Engine.current(next);
+  if (next.turn.seat !== (prev.turn && prev.turn.seat) && turnPid === my) return Sound.play("yourTurn");
+  if ((next.discard || []).length > (prev.discard || []).length) return Sound.play("discard");
+  if (prev.turn && prev.turn.stage === "draw" && next.turn.stage === "play") return Sound.play("draw");
+}
 
 /* =====================================================================
    6. DRAWING THE SCREEN — small helpers, then one function per screen.
@@ -841,6 +913,7 @@ function screenGame() {
   out.push(h("div", { class: "top" },
     h("div", { class: "round" }, h("h1", { text: "Round " + s.round + " of 7" }), h("div", { class: "goal", text: "Go down with " + Engine.goalText(req) })),
     s.phase === "playing" ? h("div", { class: "timer", id: "timer", "aria-label": "Time left this turn", text: "" }) : null,
+    h("button", { class: "iconbtn", "aria-label": Sound.muted ? "Turn sound on" : "Turn sound off", onclick: () => { Sound.toggle(); render(); } }, Sound.muted ? "🔇" : "🔊"),
     h("button", { class: "iconbtn", "aria-label": "Menu", onclick: () => { ui.menu = true; render(); } }, "⋯")));
 
   // Players strip
@@ -1036,6 +1109,7 @@ function menuSheet(s) {
       mine.length > 1 ? h("div", { class: "seats" }, h("div", { class: "muted small", text: "Players on this phone" }),
         mine.map(p => h("button", { class: "seat", onclick: () => { activePid = p.pid; savePids(); resetSelection(); ui.menu = false; render(); } }, h("span", { class: "n", text: p.name }), p.pid === me() ? h("span", { class: "badge me", text: "Playing" }) : null))) : null,
       h("p", { class: "muted small", text: "Turn timer: " + TURN_SECONDS + " seconds. When it runs out, the player automatically draws from the pile and discards that card." }),
+      h("p", { class: "muted small", text: "No sound? Check that your iPhone's ring/silent switch isn't on silent, and tap the speaker button at the top." }),
       ui.confirmEnd
         ? h("div", { class: "row" }, h("span", { text: "End this game for everyone?" }),
             h("button", { class: "btn take", onclick: () => { ui.menu = false; ui.confirmEnd = false; resetSelection(); act((st, now) => Engine.backToLobby(st, now)); } }, "Yes, end it"),
