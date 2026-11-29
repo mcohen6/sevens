@@ -6,6 +6,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Sevens">
 <meta name="theme-color" content="#123a2e">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
 <style>
 /* Base reset (safe-area padding for iPhones with a notch) */
 :root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
@@ -192,6 +196,28 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; gap: 8px; }
 .tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 72px; padding: 8px 6px; border-radius: 12px; border: 1px solid var(--felt-line); background: var(--felt-deep); font-weight: 600; font-size: calc(13px * var(--ts, 1)); text-align: center; line-height: 1.2; }
 .tile .ti { font-size: calc(22px * var(--ts, 1)); line-height: 1; }
+/* Go-down hint, undo, lobby links, install steps, family stats */
+.btn.glow { border-color: #5ec8ff; box-shadow: 0 0 0 2px #5ec8ff, 0 0 14px 2px rgba(94,200,255,.55); color: #fff; }
+.handhead .hint { color: #8fdcff; font-weight: 700; white-space: nowrap; }
+.lobbylinks { justify-content: center; gap: 18px; }
+.steps { margin: 0; padding-left: 4px; list-style: none; display: flex; flex-direction: column; gap: 10px; line-height: 1.45; }
+.steps b { color: var(--brass); }
+h3.sh { font-size: calc(16px * var(--ts, 1)); color: var(--brass); margin-top: 4px; }
+.seg.wrap { flex-wrap: wrap; border: 0; gap: 6px; } .seg.wrap button { border: 1px solid var(--felt-line); border-radius: 999px; }
+.h2h { display: flex; flex-direction: column; gap: 4px; }
+.h2hrow { display: flex; justify-content: space-between; align-items: center; background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 10px; padding: 8px 12px; }
+.h2hrow .rec { font-family: var(--font-display); font-weight: 800; font-variant-numeric: tabular-nums; font-size: calc(16px * var(--ts, 1)); }
+.h2hrow .rec.up { color: #8fe3a6; } .h2hrow .rec.down { color: #ff9b8f; }
+/* Reactions: a row of emoji buttons above the chat box, and the big floating ones */
+.reacts { display: flex; gap: 4px; justify-content: space-between; padding: 2px 0; }
+.react { flex: 1; border: 1px solid var(--felt-line); background: transparent; border-radius: 10px; min-height: 34px; padding: 2px 0; font-size: 19px; line-height: 1; touch-action: none; -webkit-user-select: none; user-select: none; transition: transform .05s linear; position: relative; z-index: 1; }
+.react.holding { background: rgba(224,178,74,.18); border-color: var(--brass); z-index: 3; }
+.floatreact { position: fixed; bottom: 30vh; z-index: 50; pointer-events: none; display: flex; flex-direction: column; align-items: center; transform: translateX(-50%); animation: floatup 2.8s ease-out forwards; }
+.floatreact .fe { line-height: 1; filter: drop-shadow(0 4px 8px rgba(0,0,0,.4)); }
+.floatreact .fn { font-size: 12px; font-weight: 700; background: rgba(0,0,0,.45); color: #fff; padding: 1px 6px; border-radius: 999px; margin-top: 2px; }
+@keyframes floatup { 0% { opacity: 0; transform: translate(-50%, 30px) scale(.6); } 12% { opacity: 1; transform: translate(-50%, 0) scale(1.05); } 80% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -45vh) scale(1); } }
+@media (prefers-reduced-motion: reduce) { .floatreact { animation: fadeonly 2.8s forwards; } @keyframes fadeonly { 0%, 80% { opacity: 1; } 100% { opacity: 0; } } }
+.remoji { line-height: 1; vertical-align: middle; }
 /* Sort toggles (two segments each) */
 .handhead { flex-wrap: wrap; gap: 6px; align-items: center; }
 .sorts { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -261,6 +287,7 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tablewrap td.num, .tablewrap th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tablewrap td:first-child, .tablewrap th:first-child { position: sticky; left: 0; background: var(--felt); }
 .sheet.full { max-height: 92vh; }
+.sheet.full > * { flex-shrink: 0; }   /* long sheets scroll instead of squashing tables to nothing */
 /* Results sheet header with its ✕, and the slim bar left after closing it */
 .shead { flex-wrap: nowrap; align-items: flex-start; } .shead .closex { flex: 0 0 auto; width: 40px; height: 40px; font-size: calc(16px * var(--ts, 1)); }
 .resultsbar { position: sticky; bottom: calc(var(--chat-h, 0px) + 8px); z-index: 4; background: var(--felt-deep); border: 1px solid var(--brass); border-radius: 12px; padding: 10px 12px; margin-block: 8px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.4); }
@@ -374,7 +401,7 @@ const Engine = (() => {
   function runValues(id) { const c = card(id); return c.rank === 1 ? [1, 14] : [c.rank]; }
 
   /* ---------- Sets: 3+ cards of one rank, duplicates allowed, jokers wild ----------
-     Guess (not in rulebook): every meld needs at least one real card, so a joker always has a clear meaning. */
+     Confirmed by Max (2026-11-29): every meld needs at least one real card, so a joker always has a clear meaning. */
   function validSet(ids) {
     if (ids.length < 3) return false;
     const nat = ids.filter(id => !isJoker(id));
@@ -626,10 +653,32 @@ const Engine = (() => {
     else if (left < LOW_TIME_SECONDS * 1000) s.turn.deadline = now + MELD_RESET_SECONDS * 1000;
   }
 
+  /* ---------- Undo (Max's request, 2026-11-29) ----------
+     Before your discard you can take back what you just laid down: going down, a card played onto a
+     meld, or a joker swap, one step at a time. Each play saves a snapshot in s.turn.undo; the discard
+     starts a new turn object, so the snapshots go away. Extra time a play earned is taken back too
+     (you always keep at least UNDO_MIN_SECONDS). */
+  const UNDO_KEEP = 20, UNDO_MIN_SECONDS = 5;
+  function saveUndo(s, pid) {
+    s.turn.undo = (s.turn.undo || []).concat([{ melds: JSON.parse(JSON.stringify(s.melds)), hand: s.hands[pid].slice(), down: !!s.down[pid], nextMeldId: s.nextMeldId, deadline: s.turn.deadline }]).slice(-UNDO_KEEP);
+  }
+  function canUndo(s, pid) { return s.phase === "playing" && current(s) === pid && s.turn.stage === "play" && !!(s.turn.undo && s.turn.undo.length); }
+  function undoPlay(s, pid, now) {
+    requireTurn(s, pid, ["play"]);
+    if (!canUndo(s, pid)) fail("There's nothing to undo.");
+    const u = s.turn.undo.pop();
+    s.melds = (u.melds || []).map(m => Object.assign(m, { cards: m.cards || [] }));   // Firebase drops empty lists
+    s.hands[pid] = u.hand || []; s.down[pid] = !!u.down; s.nextMeldId = u.nextMeldId || s.nextMeldId;
+    s.turn.deadline = Math.max(u.deadline || s.turn.deadline, now + UNDO_MIN_SECONDS * 1000);
+    log(s, now, nameOf(s, pid) + " took back their last play.");
+    return s;
+  }
+
   /* ---------- Going down, playing onto melds, swapping jokers ---------- */
   function goDown(s, pid, groups, now) {
     requireTurn(s, pid, ["play"]);
     if (s.down[pid]) fail("You've already gone down this round.");
+    saveUndo(s, pid);
     const req = ROUNDS[s.round - 1];
     const sets = groups.filter(g => g.type === "set").length, runs = groups.filter(g => g.type === "run").length;
     if (sets !== req.sets || runs !== req.runs) fail("This round you need exactly " + goalText(req) + ".");
@@ -654,6 +703,7 @@ const Engine = (() => {
     if (mi < 0) fail("That meld isn't on the table.");
     const next = tryAddToMeld(s.melds[mi], ids, end);
     if (!next) fail("Those cards don't fit that meld.");
+    saveUndo(s, pid);
     removeFromHand(s, pid, ids);
     s.melds[mi] = next;
     bonusTime(s, now, "meld");
@@ -678,6 +728,7 @@ const Engine = (() => {
     const same = mi === ti;
     const target = tryAddToMeld(same ? from : s.melds[ti], [jokerId], end);
     if (!target) fail(same ? "The joker doesn't fit back on that meld." : "The joker doesn't fit on that meld.");
+    saveUndo(s, pid);
     removeFromHand(s, pid, [cardId]);
     if (same) s.melds[mi] = target; else { s.melds[mi] = from; s.melds[ti] = target; }
     bonusTime(s, now, "meld");
@@ -690,8 +741,7 @@ const Engine = (() => {
     requireTurn(s, pid, ["opening", "play"]);
     const hand = s.hands[pid];
     if (!hand.includes(cardId)) fail("That card isn't in your hand.");
-    // Guess (not in rulebook): if that card is your very last one, you may discard it to go out
-    if (cardId === s.turn.picked && hand.length > 1) fail("You can't discard the card you just picked up.");
+    // Max (2026-11-29): you may discard the card you just picked up from the discard pile, any time
     removeFromHand(s, pid, [cardId]);
     s.discard.push(cardId);
     s.idle = 0;                          // a real move; timeout() puts its own count back afterwards
@@ -1340,7 +1390,7 @@ const Engine = (() => {
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
     turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
-    isBot, botMove, addBot, voteSeat, settleSeatVote, seatVoteCount, seatVotesNeeded, seatVoters, AI_SMARTS_LABEL, AI_SPEED_LABEL, SEAT_VOTE_SECONDS, aiOf, aiStep, aiTakes, aiDue, findMelds, AI_SPEED_SECONDS, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, canAskEndRound, proposeEndRound, voteEndRound, settleEndVote, endVoteWaiting, settleSummary, places, gameRecord, awards };
+    isBot, botMove, addBot, voteSeat, settleSeatVote, seatVoteCount, seatVotesNeeded, seatVoters, AI_SMARTS_LABEL, AI_SPEED_LABEL, SEAT_VOTE_SECONDS, aiOf, aiStep, aiTakes, aiDue, findMelds, AI_SPEED_SECONDS, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, canUndo, undoPlay, canAskEndRound, proposeEndRound, voteEndRound, settleEndVote, endVoteWaiting, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
 
@@ -1623,7 +1673,7 @@ async function connect() {
   try { backend = FIREBASE_CONFIG ? await firebaseBackend() : await claudeBackend(); }
   catch (e) { backend = null; }
   if (!backend) { dbProblem = FIREBASE_CONFIG ? "offline" : "nodb"; render(); return; }
-  backend.historySubscribe(h => { history = h; if (ui.history) render(); });
+  backend.historySubscribe(h => { history = h; if (ui.history || ui.stats) render(); });
   backend.indexSubscribe(idx => {
     tableIds = idx.ids;
     tableIds.forEach(id => { if (!peekOff[id]) peekOff[id] = backend.table(id).subscribe(s => { peeks[id] = s; if (id !== currentTable) render(); }); });
@@ -1648,6 +1698,7 @@ function openTable(id) {
       if (token !== tableWatch.token) return;
       const prevLast = chat.length ? chat[chat.length - 1].t : 0;
       if (chatLoaded && msgs.some(m => m.t > prevLast && !myPids.includes(m.pid))) Sound.play("chat");
+      if (chatLoaded) msgs.filter(m => m.react && m.t > prevLast && Date.now() - m.t < 15000).forEach(floatReaction);   // new reactions float up
       chat = msgs; chatLoaded = true; render();
     }),
     tableApi.subscribe(s => {
@@ -1706,7 +1757,8 @@ const ui = {
   drag: null,                                 // the card being dragged right now (screen redraws wait until it's dropped)
   botAi: local.get("sevens.botAi", { speed: "medium", smarts: "medium" }),   // bot level picked on this phone
   addingBot: false,                     // lobby: the "Add a bot" chooser is open
-  handMenu: local.get("sevens.handMenu", false),  // true = the sort / aces / spread toggles are showing above your hand
+  handMenu: local.get("sevens.handMenu", false),
+  goDownHint: local.get("sevens.goDownHint", true), // "You can go down!" hint (per phone, Settings)  // true = the sort / aces / spread toggles are showing above your hand
   condensed: local.get("sevens.condensed", false), // true = hand cards overlap (only the corner shows) to save space
   acesHigh: local.get("sevens.acesHigh", false), // true = aces sort after kings, false = before 2s (works with either sort)
   builder: null,                        // { groups: [{type, cards}] } while building melds to go down
@@ -2063,6 +2115,8 @@ function render() {
   else app.append(...screenGame());
   if (ui.history && loaded) app.append(historySheet());
   if (ui.rules) app.append(rulesSheet());
+  if (ui.install) app.append(installSheet());
+  if (ui.stats && loaded) app.append(statsSheet());
   if (ui.toast) app.append(h("div", { class: "toast", role: "status", text: ui.toast }));
   updateChat();
   window.scrollTo(0, scrollY);
@@ -2125,10 +2179,13 @@ function screenLobby() {
     h("div", { class: "tiles" },
       s.players.length < MAX_PLAYERS && !ui.addingBot ? h("button", { class: "tile", onclick: () => { ui.addingBot = true; render(); } }, h("span", { class: "ti", text: "🤖" }), "Add a bot") : null,
       h("button", { class: "tile", onclick: summonPlayers }, h("span", { class: "ti", text: "📣" }), "Summon players"),
+      h("button", { class: "tile", onclick: () => { ui.stats = true; render(); } }, h("span", { class: "ti", text: "🏆" }), "Family stats"),
       h("button", { class: "tile", onclick: () => { ui.history = true; render(); } }, h("span", { class: "ti", text: "📊" }), "Player history")),
     h("button", { class: "btn link", onclick: () => sit(true) }, "Add a test player on this phone (for trying the game alone)"),
     h("p", { class: "muted small", text: "Turn timer: " + Engine.turnLength(s) + " seconds (change it in Settings ⚙︎). When time runs out you automatically draw from the pile and discard that card." }),
-    h("button", { class: "btn link", onclick: () => { ui.rules = true; render(); } }, "📖 How to play"));
+    h("div", { class: "row lobbylinks" },
+      h("button", { class: "btn link", onclick: () => { ui.rules = true; render(); } }, "📖 How to play"),
+      canInstall() ? h("button", { class: "btn link", onclick: () => { ui.install = true; render(); } }, "📲 Add to Home Screen") : null));
 }
 
 /* ---------- Table picker (several tables at once) ----------
@@ -2178,7 +2235,7 @@ function rulesSheet() {
       sec("Dealing and turns",
         list(["Shuffle both decks and the 4 jokers together.", "Deal 11 cards to each player.", "The dealer takes 1 more (12 cards).", "The rest is the face-down draw pile.", "The dealer starts the round by discarding 1 card face up.", "The deal moves one seat left each round."], true),
         h("p", {}, h("b", { text: "A normal turn" }), " (play passes to the left):"),
-        list([["Draw.", "Take the top discard or the top face-down card. You always draw first, even with 1 card left. If you pick up the discard, you can't discard that same card this turn."],
+        list([["Draw.", "Take the top discard or the top face-down card. You always draw first, even with 1 card left. You may discard a card you just picked up."],
               ["Play (optional).", "Go down if you can. Once you're down, play cards onto any melds on the table."],
               ["Discard.", "Finish by discarding 1 card. If you got rid of your last card while playing, you don't discard."]], true)),
       sec("TAKE (claiming a discard out of turn)",
@@ -2190,6 +2247,7 @@ function rulesSheet() {
       sec("Going down and going out",
         p("Going down.", "On your turn, after drawing, lay down all of the round's required melds at once. Leftover cards stay in your hand."),
         p("Playing off melds.", "Once down, add cards to any meld on the table, yours or anyone's, as long as it stays a valid set or run. Only on your own turn."),
+        p("Undo (app).", "Until you discard, ↩ Undo takes back what you just laid down this turn, one step at a time. Any extra time it earned goes back too."),
         p("Extra time.", "Going down adds 30 seconds to your clock, or puts it back to 1 minute if you had less than 10 seconds left. Playing onto a meld with less than 10 seconds left puts your clock back to 15 seconds."),
         p("Going out.", "The round ends the moment someone has no cards left: by discarding their last card, or by playing it onto a meld."),
         p("Empty draw pile.", "Shuffle the discards (except the top card) into a new pile.")),
@@ -2393,10 +2451,19 @@ function dock(s, my) {
       if (sel.length === 1 && Engine.jokerSlotFor(target, sel[0]) >= 0)
         btns.append(h("button", { class: "btn", onclick: () => { ui.swap = { meldId: target.id, cardId: sel[0] }; ui.target = null; render(); } }, "Swap for joker"));
     }
-    if (st === "play" && !s.down[my]) btns.append(h("button", { class: "btn", onclick: () => { ui.builder = { groups: [] }; ui.target = null; render(); } }, "Go down…"));
-    const discardable = sel.length === 1 && !(sel[0] === s.turn.picked && hand.length > 1);
+    // Go down. With the hint on and the round's melds already in your hand, the button glows and opens with them filled in
+    if (st === "play" && !s.down[my]) {
+      const found = ui.goDownHint ? canGoDown(s, my) : null;
+      btns.append(h("button", { class: "btn" + (found ? " glow" : ""), onclick: () => {
+        ui.builder = { groups: found ? found.map(g => ({ type: g.type, cards: g.type === "run" ? Engine.arrangeRun(g.cards).cards : g.cards.slice() })) : [] };
+        ui.target = null; ui.selected = []; render();
+      } }, found ? "✨ Go down" : "Go down…"));
+    }
+    // Undo: take back the last thing you laid down this turn (before you discard)
+    if (Engine.canUndo(s, my) && !ui.builder) btns.append(h("button", { class: "btn ghost", disabled: busy, onclick: () => act((st2, now) => Engine.undoPlay(st2, my, now)).then(ok => { if (ok) { resetSelection(); render(); } }) }, "↩ Undo"));
+    const discardable = sel.length === 1;
     btns.append(h("button", { class: "btn " + (sel.length === 1 ? "primary" : ""), disabled: busy || !discardable, onclick: () => act((st2, now) => Engine.discard(st2, my, sel[0], now)).then(ok => { if (ok) resetSelection(); render(); }) },
-      sel.length === 1 && sel[0] === s.turn.picked && hand.length > 1 ? "Can't discard the card you picked up" : sel.length === 1 ? "Discard " + Engine.label(sel[0]) : "Select 1 card to discard"));
+      sel.length === 1 ? "Discard " + Engine.label(sel[0]) : "Select 1 card to discard"));
     if (ui.swap) btns.append(h("button", { class: "btn ghost", onclick: () => { ui.swap = null; render(); } }, "Cancel swap"));
     // Swapped joker going onto a run that could take it at either end: choose the end
     if (ui.swapEnd) {
@@ -2417,7 +2484,8 @@ function dock(s, my) {
 
   // Hand header: count on the left, a small "Arrange" button on the right that shows/hides the sort toggles
   d.append(h("div", { class: "handhead" },
-    h("span", { class: "hc", text: "Your hand · " + hand.length + " cards" + (sel.length ? " · " + sel.length + " selected" : "") }),
+    h("span", { class: "hc" }, "Your hand · " + hand.length + " cards" + (sel.length ? " · " + sel.length + " selected" : ""),
+      ui.goDownHint && canGoDown(s, my) ? h("span", { class: "hint", text: " ✨ You can go down!" }) : null),
     h("button", { class: "chipbtn" + (ui.handMenu ? " on" : ""), "aria-expanded": String(!!ui.handMenu), onclick: () => { ui.handMenu = !ui.handMenu; local.set("sevens.handMenu", ui.handMenu); render(); } }, "Arrange " + (ui.handMenu ? "▴" : "▾")),
     !ui.handMenu ? null : h("div", { class: "sorts" },
       h("div", { class: "seg", role: "group", "aria-label": "Sort your hand" },
@@ -2440,6 +2508,14 @@ function dock(s, my) {
   d.append(handEl);
   if (btns.childNodes.length) d.append(btns);
   return d;
+}
+// The go-down hint: the round's melds if this hand already has them (cached per hand, since render runs often)
+let hintCache = { key: "", found: null };
+function canGoDown(s, pid) {
+  if (!s || s.phase !== "playing" || s.down[pid] || !s.hands[pid]) return null;
+  const key = s.round + ":" + s.hands[pid].slice().sort((a, b) => a - b).join(",");
+  if (hintCache.key !== key) hintCache = { key, found: Engine.findMelds(s.hands[pid], Engine.ROUNDS[s.round - 1]) };
+  return hintCache.found;
 }
 // Sort the hand. "By number": A, 2, 3 … K with suits in a fixed order inside each number.
 // "By suit": ♠ ♥ ♣ ♦ (alternating colors), A to K inside each suit. Jokers always go last.
@@ -2549,10 +2625,11 @@ function buildChat() {
   tabChat = h("button", { class: "ctab", onclick: () => setTab("chat") });
   tabMoves = h("button", { class: "ctab", onclick: () => setTab("moves") });
   chatInputRow = h("div", { class: "row" }, chatInput, h("button", { class: "btn", onclick: sendChat }, "Send"));
+  reactRow = h("div", { class: "reacts", "aria-label": "Reactions: tap, or hold to make it bigger" }, REACTIONS.map(reactButton));
   chatFull = h("div", { class: "chat" },
     h("div", { class: "handhead" }, h("div", { class: "ctabs", role: "tablist" }, tabChat, tabMoves),
       h("div", { class: "row" }, chatMore, h("button", { class: "btn link", "aria-label": "Hide chat", onclick: () => setHidden(true) }, "Hide ▾"))),
-    chatList, chatInputRow);
+    chatList, reactRow, chatInputRow);
   // Hidden: a thin strip with one small button showing both unread counts
   miniBtn = h("button", { class: "minichat", "aria-label": "Show chat and moves", onclick: () => setHidden(false) });
   chatMini = h("div", { class: "chatmini" }, miniBtn);
@@ -2571,7 +2648,44 @@ function moveText(text) {
     return h("span", { class: "cardtxt" + (red ? " red" : ""), text: part === "Joker" ? "🃏 Joker" : part + TEXT_STYLE });
   });
 }
+/* ---------- Reactions (Max's request) ----------
+   Tap an emoji to send it to the table; press and hold to make it bigger (up to 4× after 3 seconds).
+   Everyone sees it float up over the table at that size, and it's kept in the chat. */
+const REACTIONS = ["👏", "😂", "😱", "🔥", "😭", "🎉"];
+const REACT_MAX = 4, REACT_GROW_MS = 3000;
+let reactRow = null;
+function reactButton(emoji) {
+  const b = h("button", { class: "react", "aria-label": "Send " + emoji, text: emoji });
+  let start = 0, raf = 0;
+  const sizeNow = () => 1 + (REACT_MAX - 1) * Math.min(1, (Date.now() - start) / REACT_GROW_MS);
+  const grow = () => { b.style.transform = "scale(" + (1 + (sizeNow() - 1) * 0.45).toFixed(2) + ")"; raf = requestAnimationFrame(grow); };
+  const stop = () => { cancelAnimationFrame(raf); b.style.transform = ""; b.classList.remove("holding"); };
+  b.addEventListener("pointerdown", e => { e.preventDefault(); start = Date.now(); b.classList.add("holding"); try { b.setPointerCapture(e.pointerId); } catch (x) {} grow(); });
+  b.addEventListener("pointerup", () => { if (!start) return; const size = Math.round(sizeNow() * 10) / 10; start = 0; stop(); sendReaction(emoji, size); });
+  b.addEventListener("pointercancel", () => { start = 0; stop(); });
+  b.addEventListener("contextmenu", e => e.preventDefault());
+  return b;
+}
+async function sendReaction(emoji, size) {
+  if (!backend || !tableApi) return;
+  const pid = me() || "guest";
+  const name = (state && Engine.seatOf(state, pid) >= 0) ? Engine.nameOf(state, pid) : (local.get("sevens.name", "") || "Guest");
+  try { await tableApi.chatSend({ pid, name, react: emoji, size, t: Date.now() }); } catch (e) { showToast("Couldn't send that. Try again."); }
+}
+// A reaction floating up over the table on every phone
+function floatReaction(m) {
+  const size = Math.max(1, Math.min(REACT_MAX, Number(m.size) || 1));
+  const el = h("div", { class: "floatreact", "aria-hidden": "true" }, h("span", { class: "fe", text: m.react }), h("span", { class: "fn", text: turtle(m.name || "") }));
+  el.style.left = (12 + Math.random() * 64) + "%";
+  el.querySelector(".fe").style.fontSize = Math.round(40 * size) + "px";
+  document.body.append(el);
+  setTimeout(() => el.remove(), 2800);
+}
 function chatLine(m) {
+  if (m.react) {   // a reaction in the chat list: the emoji, a little bigger if it was held
+    const e = h("span", { class: "remoji", text: m.react }); e.style.fontSize = Math.round(16 * Math.min(2.5, Math.max(1, Number(m.size) || 1))) + "px";
+    return h("div", { class: "msg" + (myPids.includes(m.pid) ? " mine" : "") }, h("b", { text: (m.name || "Someone") + ": " }), e);
+  }
   const line = h("div", { class: "msg" + (myPids.includes(m.pid) ? " mine" : "") + (m.kind === "handoff" ? " invite" : "") }, h("b", { text: (m.name || "Someone") + ": " }), m.text);
   const stillOpen = m.kind === "handoff" && state && state.handoffs && state.handoffs[m.seat];
   if (stillOpen && !(state && Engine.seatOf(state, me()) >= 0)) line.append(" ", h("button", { class: "btn take mini", onclick: () => { ui.takeover = m.seat; render(); } }, "Take over"));
@@ -2599,6 +2713,7 @@ function updateChat() {
   tabMoves.className = "ctab" + (ui.chatTab === "moves" ? " on" : ""); tabMoves.replaceChildren(...kids("🎲 Moves", badge(um)));
   tabChat.setAttribute("aria-selected", String(ui.chatTab === "chat")); tabMoves.setAttribute("aria-selected", String(ui.chatTab === "moves"));
   chatInputRow.style.display = ui.chatTab === "chat" ? "" : "none";
+  reactRow.style.display = ui.chatTab === "chat" ? "" : "none";
   const items = ui.chatTab === "chat" ? chat : moves;
   const shown = ui.chatOpen ? items.slice(-30) : items.slice(-2);
   chatList.className = "msgs" + (ui.chatOpen ? " open" : "");
@@ -2733,6 +2848,95 @@ function gameSummary(s) {
 }
 
 /* ---------- Player history: spreadsheet of every player, past games, cleanup, download ---------- */
+/* ---------- Add to Home Screen (Max's request) ----------
+   iPhones can't add a web app from a button, so this shows the 3 taps in Safari. Hidden once Sevens
+   is already running from the Home Screen, and inside the claude.ai copy (which has its own link). */
+function isStandalone() { try { return !!(navigator.standalone || matchMedia("(display-mode: standalone)").matches); } catch (e) { return false; } }
+function canInstall() { return !!FIREBASE_CONFIG && !isStandalone(); }
+function installSheet() {
+  const close = () => { ui.install = false; render(); };
+  const step = (n, text) => h("li", {}, h("b", { text: n + ". " }), text);
+  return h("div", { class: "overlay", onclick: e => { if (e.target === e.currentTarget) close(); } },
+    h("div", { class: "sheet", role: "dialog", "aria-label": "Add to Home Screen" },
+      h("div", { class: "row shead" }, h("h2", { text: "📲 Add Sevens to your Home Screen", style: "flex:1" }), h("button", { class: "iconbtn closex", "aria-label": "Close", onclick: close }, "✕")),
+      h("p", { class: "muted", text: "Sevens then opens full screen with its own card icon, like a regular app." }),
+      h("ol", { class: "steps" },
+        step(1, "Open this page in Safari (not inside Messages or another app)."),
+        step(2, "Tap the Share button: the square with an arrow pointing up, at the bottom of the screen."),
+        step(3, "Scroll down and tap \"Add to Home Screen\", then tap Add.")),
+      h("p", { class: "muted small", text: "On Android: tap the ⋮ menu in Chrome, then \"Add to Home screen\"." }),
+      h("button", { class: "btn primary", onclick: close }, "Got it")));
+}
+
+/* ---------- Family stats (Max's request) ----------
+   Built from player history (every saved game, all tables): a leaderboard, all-time records and
+   head-to-head results (in games two people both played, who finished higher). */
+function familyStats(hist) {
+  const rows = History.table(hist);
+  const games = Object.values(hist.games).sort((a, b) => a.at - b.at);
+  const keyOf = p => History.canonical(hist, p.key || History.keyOf(History.cleanName(p.name)));
+  const nameOf = k => (hist.players[k] || {}).name || k;
+  const rec = { bestGame: null, worstGame: null, mostRoundsOut: null, streak: null, mostJokers: null };
+  const streakNow = {}, outs = {};
+  games.forEach(g => (g.players || []).forEach(p => {
+    const k = keyOf(p);
+    if (!rec.bestGame || p.total < rec.bestGame.v) rec.bestGame = { k, v: p.total, at: g.at };
+    if (!rec.worstGame || p.total > rec.worstGame.v) rec.worstGame = { k, v: p.total, at: g.at };
+    const o = (p.scores || []).filter(x => x === 0).length;          // rounds where they went out (scored 0)
+    if (!rec.mostRoundsOut || o > rec.mostRoundsOut.v) rec.mostRoundsOut = { k, v: o, at: g.at };
+    outs[k] = (outs[k] || 0) + o;
+    streakNow[k] = p.place === 1 ? (streakNow[k] || 0) + 1 : 0;      // wins in a row (counting only games they played)
+    if (!rec.streak || streakNow[k] > rec.streak.v) rec.streak = { k, v: streakNow[k] };
+  }));
+  rows.forEach(r => { if (!rec.mostJokers || r.jokers > rec.mostJokers.v) rec.mostJokers = { k: r.key, v: r.jokers }; });
+  // head to head: h2h[a][b] = { w, l, t } for a against b
+  const h2h = {};
+  games.forEach(g => { const ps = (g.players || []).map(p => ({ k: keyOf(p), place: p.place }));
+    ps.forEach(a => ps.forEach(b => { if (a.k === b.k) return; const x = ((h2h[a.k] = h2h[a.k] || {})[b.k] = h2h[a.k][b.k] || { w: 0, l: 0, t: 0 });
+      if (a.place < b.place) x.w++; else if (a.place > b.place) x.l++; else x.t++; })); });
+  return { rows, rec, h2h, outs, nameOf, games: games.length };
+}
+function statsSheet() {
+  const close = () => { ui.stats = false; render(); };
+  const st = familyStats(history), nm = st.nameOf;
+  const fmtDate = t => t ? new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+  const recCard = (icon, what, r, val) => r && r.v != null ? h("div", { class: "award" }, h("span", { class: "what", text: icon + " " + what }), h("span", { class: "who", text: turtle(nm(r.k)) }), h("span", { class: "val", text: val(r) })) : null;
+  let body;
+  if (!st.games) body = [h("p", { class: "muted", text: "No games saved yet. Finish a game with 2 or more real players and the stats start here." })];
+  else {
+    const me1 = ui.h2hFor && st.rows.some(r => r.key === ui.h2hFor) ? ui.h2hFor : st.rows[0].key;
+    const vs = st.h2h[me1] || {};
+    body = [
+      h("h3", { class: "sh", text: "♠ Leaderboard" }),
+      h("div", { class: "tablewrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Player", "Games", "Wins", "Win %", "Avg pts", "Rounds won"].map((c, i) => h("th", { class: i ? "num" : "", text: c })))),
+        h("tbody", {}, st.rows.map(r => h("tr", {},
+          h("td", { text: turtle(r.name) }), h("td", { class: "num", text: String(r.games) }), h("td", { class: "num", text: String(r.wins) }),
+          h("td", { class: "num", text: Math.round(100 * r.wins / r.games) + "%" }), h("td", { class: "num", text: String(r.avgScore) }),
+          h("td", { class: "num", text: String(st.outs[r.key] || 0) })))))),
+      h("h3", { class: "sh", text: "♥ Records" }),
+      h("div", { class: "awards" },
+        recCard("🏅", "Best game", st.rec.bestGame, r => r.v + " pts · " + fmtDate(r.at)),
+        recCard("🔥", "Longest win streak", st.rec.streak && st.rec.streak.v ? st.rec.streak : null, r => r.v + (r.v === 1 ? " win" : " wins in a row")),
+        recCard("🚪", "Most rounds won in a game", st.rec.mostRoundsOut, r => r.v + " of 7 · " + fmtDate(r.at)),
+        recCard("🃏", "Most jokers (all time)", st.rec.mostJokers, r => r.v + " jokers"),
+        recCard("😅", "Roughest game", st.rec.worstGame, r => r.v + " pts · " + fmtDate(r.at))),
+      h("h3", { class: "sh", text: "♣ Head to head" }),
+      h("div", { class: "seg wrap", role: "group", "aria-label": "Pick a player" }, st.rows.map(r =>
+        h("button", { class: r.key === me1 ? "on" : "", "aria-pressed": String(r.key === me1), onclick: () => { ui.h2hFor = r.key; render(); } }, turtle(r.name)))),
+      h("div", { class: "h2h" }, Object.keys(vs).length ? Object.keys(vs).sort((a, b) => (vs[b].w - vs[b].l) - (vs[a].w - vs[a].l)).map(k => {
+        const x = vs[k];
+        return h("div", { class: "h2hrow" }, h("span", { class: "n", text: "vs " + turtle(nm(k)) }),
+          h("span", { class: "rec" + (x.w > x.l ? " up" : x.w < x.l ? " down" : ""), text: x.w + "–" + x.l + (x.t ? "–" + x.t : "") }));
+      }) : [h("div", { class: "muted small", text: "No games against anyone yet." })]),
+      h("p", { class: "muted small", text: "Head to head counts the games two players both played: a win means finishing higher. Shown as wins–losses(–ties). " + st.games + " games saved." }),
+    ];
+  }
+  return h("div", { class: "overlay" }, h("div", { class: "sheet full", role: "dialog", "aria-label": "Family stats" },
+    h("div", { class: "row shead" }, h("h2", { text: "🏆 Family stats", style: "flex:1" }), h("button", { class: "iconbtn closex", "aria-label": "Close", onclick: close }, "✕")),
+    ...body));
+}
+
 function historySheet() {
   const hist = history, rows = History.table(hist);
   const close = () => { ui.history = false; ui.cleanup = false; render(); };
@@ -2938,6 +3142,10 @@ function settingsDrawer(s) {
       h("div", { class: "row", style: "justify-content: space-between" }, h("h2", { text: "Settings" }),
         h("button", { class: "iconbtn", "aria-label": "Close settings", onclick: close }, "✕")),
       h("div", { class: "group" }, h("h3", { text: "Text size" }), sizeSeg, h("div", { class: "muted small", text: "Only changes this phone." })),
+      h("div", { class: "group" }, h("h3", { text: "Go-down hint" }),
+        h("div", { class: "seg", role: "group", "aria-label": "Go-down hint" }, [[true, "On"], [false, "Off"]].map(([k, lbl]) =>
+          h("button", { class: ui.goDownHint === k ? "on" : "", "aria-pressed": String(ui.goDownHint === k), onclick: () => { ui.goDownHint = k; local.set("sevens.goDownHint", k); render(); } }, lbl))),
+        h("div", { class: "muted small", text: "Shows \"✨ You can go down!\" when your hand has this round's melds, and fills them in for you. Only changes this phone." })),
       // Sound check: plays Max's three recordings in a row so you can hear they work on this phone
       h("div", { class: "group" }, h("h3", { text: "Sounds" }),
         h("button", { class: "btn", onclick: () => { if (Sound.muted) Sound.toggle(); Sound.testClips(); setTimeout(render, 500); } }, "🔊 Test sounds"),
