@@ -427,14 +427,15 @@ const Engine = (() => {
       stats: {} };                // per-player game stats for the end-of-game awards (see "Game stats")          // open vote to change the timer mid-game { secs, by, yes: {pid:true}, no: {pid:true}, ends }
   }
   // `device` is a random id for the phone that holds this seat (used when a seat is handed off)
-  function join(s, pid, name, now, device) {
+  // `bot` = a test player added with "Add a test player on this phone" (never saved to player history)
+  function join(s, pid, name, now, device, bot) {
     name = String(name || "").trim().slice(0, 20);
     if (!name) fail("Type your name first.");
     const i = seatOf(s, pid);
     if (i >= 0) { s.players[i].name = name; return s; }
     if (s.phase !== "lobby") fail("A game is already going. Wait for it to finish.");
     if (s.players.length >= MAX_PLAYERS) fail("The table is full (" + MAX_PLAYERS + " players).");
-    s.players.push({ pid, name, device: device || null });
+    s.players.push(bot ? { pid, name, device: device || null, bot: true } : { pid, name, device: device || null });
     log(s, now, name + " sat down.");
     return s;
   }
@@ -688,7 +689,7 @@ const Engine = (() => {
     return { id: s.gameId, at: s.gameOverAt || now, rounds: (s.scores[s.players[0].pid] || []).length,
       players: places(s).map(r => {
         const p = s.players[seatOf(s, r.pid)], st = statsFor(s, r.pid);
-        return { name: p.origName || p.name, shownAs: p.name, place: r.place, total: r.total, scores: (s.scores[r.pid] || []).slice(),
+        return { name: p.origName || p.name, shownAs: p.name, bot: !!p.bot, place: r.place, total: r.total, scores: (s.scores[r.pid] || []).slice(),
           turns: st.turns, avgTurnSec: st.turns ? Math.round(st.turnMs / st.turns / 100) / 10 : null,
           timeouts: st.timeouts, discardsTaken: st.discardsTaken, jokers: st.jokers };
       }) };
@@ -844,10 +845,15 @@ const History = (() => {
     h.players[k] = { name: clean };
     return k;
   }
+  // Testing doesn't count (Max's request): anyone named "test" ("Test", "test 2", "TEST🎉") and
+  // test players added with "Add a test player" are left out. A game needs 2+ real players to be saved.
+  function isTester(p) { return !!p.bot || /^test(\b|\d|$)/i.test(cleanName(p.origName || p.name)); }
   // Add one finished game (does nothing if it's already saved)
   function addGame(h, rec) {
     if (!rec || !rec.id || h.games[rec.id]) return h;
     rec = JSON.parse(JSON.stringify(rec));
+    rec.players = (rec.players || []).filter(p => !isTester(p));
+    if (rec.players.length < 2) return h;
     rec.players.forEach(p => { p.key = resolve(h, p.name); });
     h.games[rec.id] = rec;
     return h;
@@ -893,7 +899,7 @@ const History = (() => {
     }));
     return lines.join("\n");
   }
-  return { blank, normalize, cleanName, keyOf, canonical, resolve, addGame, rename, merge, unmerge, table, csv };
+  return { isTester, blank, normalize, cleanName, keyOf, canonical, resolve, addGame, rename, merge, unmerge, table, csv };
 })();
 /* HISTORY-END */
 
@@ -1343,7 +1349,7 @@ function screenLobby() {
     const pid = asTest || !activePid || !myPids.length ? newPid() : activePid;
     const token = myTokens[pid] || newPid();
     if (!asTest) local.set("sevens.name", name);
-    const ok = await act((st, now) => Engine.join(st, pid, name, now, token));
+    const ok = await act((st, now) => Engine.join(st, pid, name, now, token, asTest));
     if (ok) { saveToken(pid, token); adoptPid(pid, !asTest); if (asTest) nameInput.value = ""; render(); }
   };
   const seats = [];
@@ -1758,7 +1764,8 @@ function gameSummary(s) {
         return h("tr", {}, h("td", { text: r.name }), h("td", { class: "num", text: String(r.total) }),
           h("td", { class: "num", text: st.turns ? Math.round(st.turnMs / st.turns / 1000) + "s" : "–" }), h("td", { class: "num", text: String(st.timeouts) }),
           h("td", { class: "num", text: String(st.discardsTaken) }), h("td", { class: "num", text: String(st.jokers) })); })))),
-    h("p", { class: "muted small", text: "Picked up = your discards someone else took (drawn or TAKE). Saved to Player history." }),
+    h("p", { class: "muted small", text: "Picked up = your discards someone else took (drawn or TAKE). " +
+      (s.players.filter(p => !History.isTester(p)).length >= 2 ? "Saved to Player history." : "Test game, so it isn't saved to Player history.") }),
     // Moving on
     open
       ? h("p", { class: "small", text: cnt + " of " + need + " ready. When " + need + " players tap Ready, everyone goes back to the lobby." })
