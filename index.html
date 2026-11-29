@@ -160,6 +160,8 @@ input[type=text] { font: inherit; font-size: 16px; padding: 11px 12px; border-ra
 .chat .msg b { color: var(--brass); font-weight: 700; }
 .chat .msg.mine b { color: var(--cream); }
 .chat .none { color: var(--muted); font-size: 13px; }
+.chat .msg.invite { background: rgba(194,53,43,.18); border-radius: 6px; padding: 4px 6px; }
+.btn.mini { min-height: 30px; padding: 4px 10px; font-size: 12px; }
 .chat .row input { flex: 1 1 auto; min-height: 40px; padding: 8px 10px; }
 .chat .row .btn { flex: 0 0 auto; min-height: 40px; padding: 8px 14px; }
 .log { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
@@ -358,16 +360,18 @@ const Engine = (() => {
   /* ---------- Lobby actions ---------- */
   function newTable() {
     return { v: 1, seq: 0, phase: "lobby", players: [], round: 0, dealer: 0, hands: {}, deck: [], discard: [], melds: [],
-      down: {}, takes: {}, turn: null, takeCalls: [], scores: {}, lastRound: null, log: [], nextMeldId: 1 };
+      down: {}, takes: {}, turn: null, takeCalls: [], scores: {}, lastRound: null, log: [], nextMeldId: 1,
+      handoffs: {} };   // handoffs: seats whose player has invited someone to take over { pid: time }
   }
-  function join(s, pid, name, now) {
+  // `device` is a random id for the phone that holds this seat (used when a seat is handed off)
+  function join(s, pid, name, now, device) {
     name = String(name || "").trim().slice(0, 20);
     if (!name) fail("Type your name first.");
     const i = seatOf(s, pid);
     if (i >= 0) { s.players[i].name = name; return s; }
     if (s.phase !== "lobby") fail("A game is already going. Wait for it to finish.");
     if (s.players.length >= MAX_PLAYERS) fail("The table is full (" + MAX_PLAYERS + " players).");
-    s.players.push({ pid, name });
+    s.players.push({ pid, name, device: device || null });
     log(s, now, name + " sat down.");
     return s;
   }
@@ -567,6 +571,40 @@ const Engine = (() => {
     s.round++; s.dealer = (s.dealer + 1) % s.players.length;   // deal moves one seat left
     return deal(s, now);
   }
+  /* ---------- Handing off a seat mid-game ----------
+     A player who has to step out posts an invite; someone who isn't playing takes over the same
+     hand, score and turn. Their name shows as "NewName (OriginalName)". */
+  function inviteHandoff(s, pid, now) {
+    if (seatOf(s, pid) < 0) fail("You aren't playing at this table.");
+    if (s.phase === "lobby") fail("You can only hand off your seat during a game. In the lobby, just remove yourself.");
+    s.handoffs = s.handoffs || {};
+    s.handoffs[pid] = now;
+    log(s, now, nameOf(s, pid) + " is looking for someone to take over their hand.");
+    return s;
+  }
+  function cancelHandoff(s, pid, now) {
+    if (s.handoffs && s.handoffs[pid]) { delete s.handoffs[pid]; log(s, now, nameOf(s, pid) + " is staying in the game."); }
+    return s;
+  }
+  function takeOver(s, oldPid, newName, device, now) {
+    newName = String(newName || "").trim().slice(0, 20);
+    if (!newName) fail("Type your name first.");
+    if (!s.handoffs || !s.handoffs[oldPid]) fail("That seat has already been taken, or the invite was cancelled.");
+    const p = s.players[seatOf(s, oldPid)];
+    const original = p.origName || p.name;       // keep the first player's name even after several hand-offs
+    p.origName = original;
+    p.name = newName + " (" + original + ")";
+    p.device = device;
+    delete s.handoffs[oldPid];
+    log(s, now, newName + " took over " + original + "'s hand.");
+    return s;
+  }
+  // Rejoining your own seat from a different phone
+  function claimSeat(s, pid, device) {
+    const i = seatOf(s, pid); if (i < 0) fail("That seat is gone.");
+    s.players[i].device = device;
+    return s;
+  }
   function backToLobby(s, now) {
     const t = newTable(); t.players = s.players; t.seq = s.seq; log(t, now, "Back at the lobby.");
     return t;
@@ -580,7 +618,7 @@ const Engine = (() => {
   return { ROUNDS, SUIT_SYMBOL, card, isJoker, label, rankLabel, points, shuffle, validSet, arrangeRun, extendRun,
     tryAddToMeld, jokerSlotFor, meldSpotLabel, seatOf, nameOf, current, goalText, canTake, total, winners,
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
-    timeout, nextRound, backToLobby };
+    timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat };
 })();
 /* ENGINE-END */
 
@@ -596,6 +634,9 @@ let myPids = local.get("sevens.myPids", []);
 let activePid = local.get("sevens.active", myPids[0] || null);
 function newPid() { return "p" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); }
 function savePids() { local.set("sevens.myPids", myPids); local.set("sevens.active", activePid); }
+// Each seat this phone holds has a random device id; if the table shows a different one, the seat was handed to another phone
+let myTokens = local.get("sevens.tokens", {});
+function saveToken(pid, token) { myTokens[pid] = token; local.set("sevens.tokens", myTokens); }
 function adoptPid(pid, makeActive = true) { if (!myPids.includes(pid)) myPids.push(pid); if (makeActive || !activePid) activePid = pid; savePids(); }
 
 /* =====================================================================
@@ -741,6 +782,16 @@ const mySeats = () => (state ? state.players.filter(p => myPids.includes(p.pid))
 
 // When the turn moves, clear selections; on a phone holding several test players, follow the turn
 function onStateChange() {
+  // If one of this phone's seats was handed to another phone, stop controlling it
+  if (state) for (const pid of myPids.slice()) {
+    const p = state.players.find(x => x.pid === pid);
+    if (p && p.device && myTokens[pid] && p.device !== myTokens[pid]) {
+      myPids = myPids.filter(x => x !== pid);
+      if (activePid === pid) activePid = myPids[0] || null;
+      savePids(); resetSelection();
+      showToast(p.name + " is now playing that hand on another phone.");
+    }
+  }
   playSoundsFor(soundPrev, state);
   soundPrev = state ? clone(state) : null;
   if (state && state.phase === "playing" && state.turn) {
@@ -905,7 +956,7 @@ function render() {
   else if (dbProblem) app.append(screenMessage("Can't reach the table", "Your access to the shared table stopped working (" + dbProblem + "). Reload the page to try again."));
   else if (!loaded) app.append(screenMessage(slow ? "Still connecting…" : "Connecting to the table…", slow ? "The table can't be reached yet. Check your connection; this page keeps trying." : ""));
   else if (!state || state.phase === "lobby") app.append(screenLobby());
-  else if (Engine.seatOf(state, me()) < 0 && !ui.watching) app.append(screenWhoAreYou());
+  else if (Engine.seatOf(state, me()) < 0 && !ui.watching) { app.append(screenWhoAreYou()); if (ui.takeover) { const t = takeoverSheet(state); if (t) app.append(t); } }
   else app.append(...screenGame());
   if (ui.toast) app.append(h("div", { class: "toast", role: "status", text: ui.toast }));
   updateChat();
@@ -928,9 +979,10 @@ function screenLobby() {
     const name = nameInput.value.trim();
     if (!name) { showToast("Type a name first."); return; }
     const pid = asTest || !activePid || !myPids.length ? newPid() : activePid;
+    const token = myTokens[pid] || newPid();
     if (!asTest) local.set("sevens.name", name);
-    const ok = await act((st, now) => Engine.join(st, pid, name, now));
-    if (ok) { adoptPid(pid, !asTest); if (asTest) nameInput.value = ""; render(); }
+    const ok = await act((st, now) => Engine.join(st, pid, name, now, token));
+    if (ok) { saveToken(pid, token); adoptPid(pid, !asTest); if (asTest) nameInput.value = ""; render(); }
   };
   const seats = [];
   for (let i = 0; i < MAX_PLAYERS; i++) {
@@ -956,10 +1008,17 @@ function screenLobby() {
 
 /* ---------- Joining mid-game from a new phone ---------- */
 function screenWhoAreYou() {
+  const open = state.players.filter(p => state.handoffs && state.handoffs[p.pid]);
+  const rejoin = async p => {
+    const token = newPid();
+    if (await act(st => Engine.claimSeat(st, p.pid, token))) { saveToken(p.pid, token); adoptPid(p.pid); resetSelection(); render(); }
+  };
   return h("div", { class: "lobby" },
     h("h1", { text: "Sevens" }),
+    open.length ? h("div", { class: "seats" }, h("h2", { text: "Someone needs a stand-in" }),
+      open.map(p => h("button", { class: "seat", onclick: () => { ui.takeover = p.pid; render(); } }, h("span", { class: "n", text: p.name }), h("span", { class: "badge", text: "Take over" })))) : null,
     h("h2", { text: "A game is in progress. Which player are you?" }),
-    h("div", { class: "seats" }, state.players.map(p => h("button", { class: "seat", onclick: () => { adoptPid(p.pid); resetSelection(); render(); } }, h("span", { class: "n", text: p.name }), h("span", { class: "muted", text: "Play as" })))),
+    h("div", { class: "seats" }, state.players.map(p => h("button", { class: "seat", onclick: () => rejoin(p) }, h("span", { class: "n", text: p.name }), h("span", { class: "muted", text: "That's me" })))),
     h("button", { class: "btn link", onclick: () => { ui.watching = true; render(); } }, "Just watch"));
 }
 
@@ -1012,6 +1071,7 @@ function screenGame() {
   if (seated && s.phase === "playing") out.push(dock(s, my));
   if (s.phase === "roundOver" || s.phase === "gameOver") out.push(scoreSheet(s));
   if (ui.menu) out.push(menuSheet(s));
+  if (ui.takeover) out.push(takeoverSheet(s));
   return out;
 }
 
@@ -1160,7 +1220,14 @@ function updateChat() {
   const shown = ui.chatOpen ? chat.slice(-30) : chat.slice(-2);
   chatList.className = "msgs" + (ui.chatOpen ? " open" : "");
   chatList.replaceChildren(...(shown.length
-    ? shown.map(m => h("div", { class: "msg" + (myPids.includes(m.pid) ? " mine" : "") }, h("b", { text: (m.name || "Someone") + ": " }), m.text))
+    ? shown.map(m => {
+        const line = h("div", { class: "msg" + (myPids.includes(m.pid) ? " mine" : "") + (m.kind === "handoff" ? " invite" : "") }, h("b", { text: (m.name || "Someone") + ": " }), m.text);
+        // A hand-off invite that's still open: anyone not already playing can tap to take over
+        const stillOpen = m.kind === "handoff" && state && state.handoffs && state.handoffs[m.seat];
+        if (stillOpen && !(state && Engine.seatOf(state, me()) >= 0)) line.append(" ", h("button", { class: "btn take mini", onclick: () => { ui.takeover = m.seat; render(); } }, "Take over"));
+        else if (m.kind === "handoff") line.append(h("span", { class: "muted", text: stillOpen ? " (waiting for someone)" : " (done)" }));
+        return line;
+      })
     : [h("div", { class: "none", text: "No messages yet." })]));
   chatMore.hidden = chat.length <= 2;
   chatMore.textContent = ui.chatOpen ? "Show less" : "Show more";
@@ -1216,7 +1283,44 @@ function scoreSheet(s) {
       : h("button", { class: "btn primary", disabled: busy, onclick: () => act((st, now) => Engine.nextRound(st, now)) }, s.round >= 7 ? "See final results" : "Deal round " + (s.round + 1))));
 }
 
-/* ---------- Menu: switch test players, end the game ---------- */
+// Menu buttons for stepping out: post an invite in the chat, or cancel it
+function handoffControls(s) {
+  const my = me();
+  if (s.phase === "lobby" || Engine.seatOf(s, my) < 0) return null;
+  const open = s.handoffs && s.handoffs[my];
+  const invite = async () => {
+    if (await act((st, now) => Engine.inviteHandoff(st, my, now))) {
+      try { await backend.chatSend({ kind: "handoff", seat: my, pid: my, name: Engine.nameOf(state, my), text: "has to step out. Can someone take over my hand?", t: Date.now() }); } catch (e) {}
+      ui.menu = false; render();
+    }
+  };
+  return h("div", { class: "seats" },
+    h("div", { class: "muted small", text: open ? "Your hand-off invite is in the chat. Keep playing until someone takes over." : "Need to step out? Invite someone to take over your hand. Your cards, score and turn stay as they are." }),
+    open ? h("button", { class: "btn", onclick: () => act((st, now) => Engine.cancelHandoff(st, my, now)) }, "Cancel hand-off, I'm staying")
+         : h("button", { class: "btn", onclick: invite }, "Hand off my seat"));
+}
+
+/* ---------- Taking over someone's hand: pick your name ---------- */
+let takeInput = null;
+function takeoverSheet(s) {
+  const p = s.players.find(x => x.pid === ui.takeover);
+  if (!p || !(s.handoffs && s.handoffs[p.pid])) { ui.takeover = null; return null; }
+  if (!takeInput) { takeInput = h("input", { type: "text", id: "takeover-name", placeholder: "Your name", maxlength: "20", autocomplete: "nickname" }); takeInput.value = local.get("sevens.name", ""); }
+  const original = p.origName || p.name;
+  const go = async () => {
+    const name = takeInput.value.trim(); if (!name) { showToast("Type your name first."); return; }
+    const token = newPid();
+    local.set("sevens.name", name);
+    if (await act((st, now) => Engine.takeOver(st, p.pid, name, token, now))) { saveToken(p.pid, token); adoptPid(p.pid); ui.takeover = null; ui.watching = false; resetSelection(); render(); }
+  };
+  return h("div", { class: "overlay" }, h("div", { class: "sheet", role: "dialog", "aria-label": "Take over a hand" },
+    h("h2", { text: "Take over " + original + "'s hand" }),
+    h("p", { class: "muted", text: "You'll play their cards, score and turns from here. Your name will show as \"Your name (" + original + ")\"." }),
+    takeInput,
+    h("div", { class: "row" }, h("button", { class: "btn primary", disabled: busy, onclick: go }, "Take over"), h("button", { class: "btn ghost", onclick: () => { ui.takeover = null; render(); } }, "Cancel"))));
+}
+
+/* ---------- Menu: switch test players, hand off your seat, end the game ---------- */
 function menuSheet(s) {
   const mine = mySeats();
   return h("div", { class: "overlay", onclick: e => { if (e.target === e.currentTarget) { ui.menu = false; ui.confirmEnd = false; render(); } } },
@@ -1226,6 +1330,7 @@ function menuSheet(s) {
         mine.map(p => h("button", { class: "seat", onclick: () => { activePid = p.pid; savePids(); resetSelection(); ui.menu = false; render(); } }, h("span", { class: "n", text: p.name }), p.pid === me() ? h("span", { class: "badge me", text: "Playing" }) : null))) : null,
       h("p", { class: "muted small", text: "Turn timer: " + TURN_SECONDS + " seconds. When it runs out, the player automatically draws from the pile and discards that card." }),
       h("p", { class: "muted small", text: "No sound? Check that your iPhone's ring/silent switch isn't on silent, and tap the speaker button at the top." }),
+      handoffControls(s),
       ui.confirmEnd
         ? h("div", { class: "row" }, h("span", { text: "End this game for everyone?" }),
             h("button", { class: "btn take", onclick: () => { ui.menu = false; ui.confirmEnd = false; resetSelection(); act((st, now) => Engine.backToLobby(st, now)); } }, "Yes, end it"),
