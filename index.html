@@ -142,6 +142,10 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .dock { position: sticky; bottom: var(--chat-h, 0px); background: var(--felt-deep); border-top: 1px solid var(--felt-line); margin-left: calc(-1 * max(12px, env(safe-area-inset-left, 0px))); margin-right: calc(-1 * max(12px, env(safe-area-inset-right, 0px))); padding: 8px max(12px, env(safe-area-inset-right, 0px)) 10px max(12px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 8px; }
 .handhead { display: flex; justify-content: space-between; align-items: baseline; font-size: calc(13px * var(--ts, 1)); color: var(--muted); }
 .hand { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 10px; }
+/* Condensed hand: each card slides under the next so only its left corner (number + suit) shows.
+   The padding-left cancels the first card's negative margin on every row. */
+.hand.tight { gap: 8px 0; padding-left: 21px; }
+.hand.tight .card { margin-left: -21px; }
 .builder { border: 1px solid var(--brass); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
 .builder .groups { display: flex; flex-wrap: wrap; gap: 6px; }
 
@@ -1140,6 +1144,7 @@ const ui = {
   sort: local.get("sevens.sort2", "number"),  // "number" = by rank (all 7s together); "suit" = by suit, then by number; "custom" = the order you dragged
   order: local.get("sevens.order", {}),       // your dragged card order, per player { pid: [card ids] } (this phone only)
   drag: null,                                 // the card being dragged right now (screen redraws wait until it's dropped)
+  condensed: local.get("sevens.condensed", false), // true = hand cards overlap (only the corner shows) to save space
   acesHigh: local.get("sevens.acesHigh", false), // true = aces sort after kings, false = before 2s (works with either sort)
   builder: null,                        // { groups: [{type, cards}] } while building melds to go down
   target: null,                         // meld id you tapped
@@ -1645,9 +1650,12 @@ function dock(s, my) {
       h("div", { class: "seg", role: "group", "aria-label": "Sort your hand" },
         [["number", "By number"], ["suit", "By suit"]].concat(ui.order[my] ? [["custom", "My order"]] : []).map(([k, lbl]) => h("button", { class: ui.sort === k ? "on" : "", "aria-pressed": String(ui.sort === k), onclick: () => { ui.sort = k; local.set("sevens.sort2", k); render(); } }, lbl))),
       h("div", { class: "seg", role: "group", "aria-label": "Where aces go" },
-        [[false, "A low"], [true, "A high"]].map(([k, lbl]) => h("button", { class: ui.acesHigh === k ? "on" : "", "aria-pressed": String(ui.acesHigh === k), onclick: () => { ui.acesHigh = k; local.set("sevens.acesHigh", k); render(); } }, lbl))))));
+        [[false, "A low"], [true, "A high"]].map(([k, lbl]) => h("button", { class: ui.acesHigh === k ? "on" : "", "aria-pressed": String(ui.acesHigh === k), onclick: () => { ui.acesHigh = k; local.set("sevens.acesHigh", k); render(); } }, lbl))),
+      // Spread / Condensed: condensed overlaps the cards so only each card's corner shows (per phone)
+      h("div", { class: "seg", role: "group", "aria-label": "Hand layout" },
+        [[false, "Spread"], [true, "Condensed"]].map(([k, lbl]) => h("button", { class: ui.condensed === k ? "on" : "", "aria-pressed": String(ui.condensed === k), onclick: () => { ui.condensed = k; local.set("sevens.condensed", k); render(); } }, lbl))))));
   const freshIds = Engine.freshFor(s, my);   // cards you just drew / picked up / TAKE'd
-  const handEl = h("div", { class: "hand", "aria-label": "Your hand. Press and hold a card to drag it to a new spot." }, shown.map(id => {
+  const handEl = h("div", { class: "hand" + (ui.condensed ? " tight" : ""), "aria-label": "Your hand. Press and hold a card to drag it to a new spot." }, shown.map(id => {
     const el = cardEl(id, {
       selected: sel.includes(id), fresh: freshIds.includes(id),
       onclick: () => { if (ui.justDragged) return; ui.selected = sel.includes(id) ? sel.filter(x => x !== id) : sel.concat(id); render(); },
