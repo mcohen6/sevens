@@ -229,6 +229,7 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
    1. SETTINGS — change these to adjust the game
    ===================================================================== */
 const TURN_SECONDS = 120;        // seconds each player gets per turn (lower it for testing)
+const BOT_TURN_SECONDS = 6;      // a player named "test bot" plays itself: waits this long, draws, discards a random card
 const TIMER_CHOICES = [120, 90, 60, 45]; // turn timer options in Settings (TURN_SECONDS is the starting choice)
 const TIMER_VOTE_SECONDS = 60;   // how long a mid-game vote to change the timer stays open
 const TIMER_VOTES_NEEDED = 3;
@@ -617,6 +618,22 @@ const Engine = (() => {
     s.turn.statsDone = true;
   }
 
+  /* ---------- Test bots (Max's testing helper) ----------
+     A player named "test bot" ("Test Bot", "testbot 2" ...) plays by itself: BOT_TURN_SECONDS into
+     its turn it draws from the pile or the discard (at random) and discards a random card. It never
+     goes down or calls TAKE, and like every "test" name it's left out of player history. */
+  function isBot(s, pid) { const p = s.players[seatOf(s, pid)]; return !!p && /^\W*test\s*bot/i.test(p.origName || p.name); }
+  function botMove(s, now) {
+    if (s.phase !== "playing" || !s.turn) fail("not a bot turn");
+    const pid = current(s);
+    if (!isBot(s, pid) || now < (s.turn.started || 0) + BOT_TURN_SECONDS * 1000) fail("not yet");
+    if (s.turn.stage === "draw") { if (s.discard.length && Math.random() < 0.5) drawDiscard(s, pid, now); else drawDeck(s, pid, now); }
+    const hand = s.hands[pid];
+    const options = hand.filter(id => id !== s.turn.picked);
+    const pick = (options.length ? options : hand)[Math.floor(Math.random() * (options.length || hand.length))];
+    return discard(s, pid, pick, now);
+  }
+
   /* ---------- Turn timer runs out ----------
      Decision: if you haven't drawn, you draw from the face-down pile (so any TAKE call goes through),
      then you discard the card you just drew (or, on the dealer's opening, your highest-scoring
@@ -807,7 +824,7 @@ const Engine = (() => {
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
     turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
-    readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
+    isBot, botMove, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
 
@@ -1110,7 +1127,7 @@ function onStateChange() {
     if (key !== ui.lastTurnKey) {
       const turnPid = Engine.current(state);
       if (ui.lastTurnKey && ui.lastTurnKey.split(":")[1] !== String(state.turn.seat)) resetSelection();
-      if (myPids.includes(turnPid) && mySeats().length > 1 && activePid !== turnPid) { activePid = turnPid; savePids(); resetSelection(); }
+      if (myPids.includes(turnPid) && !Engine.isBot(state, turnPid) && mySeats().length > 1 && activePid !== turnPid) { activePid = turnPid; savePids(); resetSelection(); }
       ui.lastTurnKey = key;
     }
   } else { ui.lastTurnKey = null; }
@@ -1150,6 +1167,12 @@ function tick() {
     const left = Math.max(0, Math.ceil((state.turn.deadline - Date.now()) / 1000));
     if (el) { el.textContent = fmtTime(left); el.classList.toggle("low", left <= 15); }
     const isMine = myPids.includes(Engine.current(state));
+    // Test bot's turn: after BOT_TURN_SECONDS, play it (whichever phone gets there first wins; the rest are ignored)
+    if (Engine.isBot(state, Engine.current(state)) && Date.now() >= (state.turn.started || 0) + BOT_TURN_SECONDS * 1000 + (isMine ? 0 : 1500) && !ui.botBusy) {
+      ui.botBusy = true;
+      const seq = state.seq;
+      act((s, now) => { if (s.seq !== seq) throw new Error("stale"); return Engine.botMove(s, now); }, { quiet: true }).finally(() => { ui.botBusy = false; });
+    }
     // Max's warning clip once when your own turn reaches WARNING_SECONDS left (keyed to this turn's deadline so it plays only once)
     if (Engine.current(state) === me() && left > 10 && left <= WARNING_SECONDS && Engine.turnLength(state) > WARNING_SECONDS && ui.warnedFor !== state.turn.deadline) {
       ui.warnedFor = state.turn.deadline;
