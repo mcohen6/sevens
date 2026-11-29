@@ -180,6 +180,27 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .vote { background: rgba(224,178,74,.14); border: 1px solid var(--brass); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: calc(14px * var(--ts, 1)); }
 .vote .row .btn { min-height: 38px; padding: 6px 12px; }
 @media (prefers-reduced-motion: no-preference) { .drawer { animation: slidein .18s ease-out; } @keyframes slidein { from { transform: translateX(100%); } } }
+/* End-of-game summary and history page */
+.podium { display: flex; flex-direction: column; gap: 6px; }
+.podium .pl { display: grid; grid-template-columns: 72px 1fr auto; align-items: center; gap: 8px; background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 10px; padding: 8px 10px; }
+.podium .pl.first { border-color: var(--brass); background: rgba(224,178,74,.14); }
+.podium .pos { font-family: var(--font-display); font-weight: 800; font-size: calc(16px * var(--ts, 1)); }
+.podium .nm { font-weight: 700; overflow-wrap: anywhere; }
+.podium .tot { font-family: var(--font-display); font-weight: 800; font-variant-numeric: tabular-nums; }
+.awards { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.award { background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.award .what { font-size: calc(11px * var(--ts, 1)); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.award .who { font-weight: 700; overflow-wrap: anywhere; }
+.award .val { font-size: calc(12px * var(--ts, 1)); color: var(--muted); }
+.tablewrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--felt-line); border-radius: 10px; }
+.tablewrap table { border-collapse: collapse; width: 100%; font-size: calc(13px * var(--ts, 1)); white-space: nowrap; }
+.tablewrap th, .tablewrap td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--felt-line); }
+.tablewrap th { color: var(--muted); font-weight: 600; font-size: calc(11px * var(--ts, 1)); text-transform: uppercase; letter-spacing: .05em; position: sticky; top: 0; background: var(--felt); }
+.tablewrap td.num, .tablewrap th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.tablewrap td:first-child, .tablewrap th:first-child { position: sticky; left: 0; background: var(--felt); }
+.sheet.full { max-height: 92vh; }
+.cleanrow { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--felt-line); }
+.cleanrow select { font: inherit; font-size: 16px; min-height: 40px; border-radius: 8px; background: var(--felt-deep); color: var(--text); border: 1px solid var(--felt-line); padding: 6px; }
 /* Press-and-hold to drag cards in your hand */
 .hand .card { -webkit-user-select: none; -webkit-touch-callout: none; }
 .hand .card.ghost { opacity: .25; }
@@ -197,7 +218,10 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 const TURN_SECONDS = 120;        // seconds each player gets per turn (lower it for testing)
 const TIMER_CHOICES = [120, 90, 60, 45]; // turn timer options in Settings (TURN_SECONDS is the starting choice)
 const TIMER_VOTE_SECONDS = 60;   // how long a mid-game vote to change the timer stays open
-const TIMER_VOTES_NEEDED = 3;    // yes votes needed to change the timer mid-game (everyone, if fewer players than this)
+const TIMER_VOTES_NEEDED = 3;
+const SUMMARY_MIN_SECONDS = 120; // the end-of-game summary stays up at least this long
+const SUMMARY_READY_NEEDED = 3;  // after that, this many "Ready" taps send everyone back to the lobby
+const SUMMARY_AUTO_SECONDS = 300; // ...and at this point everyone goes back to the lobby anyway    // yes votes needed to change the timer mid-game (everyone, if fewer players than this)
 const WARNING_SECONDS = 30;      // play Max's "30 seconds left" clip when your own turn reaches this many seconds
 const MAX_TAKES_PER_ROUND = 3;   // TAKEs each player may make per round
 const MIN_PLAYERS = 2;           // the family plays with 5; 2+ lets you test with fewer
@@ -386,7 +410,8 @@ const Engine = (() => {
       down: {}, takes: {}, turn: null, takeCalls: [], scores: {}, lastRound: null, log: [], nextMeldId: 1,
       handoffs: {},     // handoffs: seats whose player has invited someone to take over { pid: time }
       turnSeconds: TURN_SECONDS,  // current turn timer for this table (changed in Settings)
-      timerVote: null };          // open vote to change the timer mid-game { secs, by, yes: {pid:true}, no: {pid:true}, ends }
+      timerVote: null,            // open vote to change the timer mid-game (see below)
+      stats: {} };                // per-player game stats for the end-of-game awards (see "Game stats")          // open vote to change the timer mid-game { secs, by, yes: {pid:true}, no: {pid:true}, ends }
   }
   // `device` is a random id for the phone that holds this seat (used when a seat is handed off)
   function join(s, pid, name, now, device) {
@@ -412,6 +437,8 @@ const Engine = (() => {
     if (s.players.length < MIN_PLAYERS) fail("You need at least " + MIN_PLAYERS + " players.");
     s.scores = {}; s.players.forEach(p => { s.scores[p.pid] = []; });
     s.round = 1; s.dealer = 0; s.log = [];
+    s.stats = {}; s.players.forEach(p => { s.stats[p.pid] = newStats(); });
+    s.gameStarted = now;
     log(s, now, "New game started.");
     return deal(s, now);
   }
@@ -420,12 +447,12 @@ const Engine = (() => {
   function deal(s, now) {
     const deck = shuffle(Array.from({ length: 108 }, (_, i) => i));
     s.hands = {}; s.down = {}; s.takes = {};
-    s.players.forEach(p => { s.hands[p.pid] = deck.splice(0, 11); s.down[p.pid] = false; s.takes[p.pid] = 0; });
+    s.players.forEach(p => { s.hands[p.pid] = deck.splice(0, 11); s.down[p.pid] = false; s.takes[p.pid] = 0; gotCards(s, p.pid, s.hands[p.pid]); });
     const dealerPid = s.players[s.dealer].pid;
-    s.hands[dealerPid].push(deck.pop());
+    s.hands[dealerPid].push(deck.pop()); gotCards(s, dealerPid, s.hands[dealerPid].slice(-1));
     s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null;
     s.phase = "playing";
-    s.turn = { seat: s.dealer, stage: "opening", picked: null, drawn: null, discarder: null, deadline: now + turnLength(s) * 1000 };
+    s.turn = { seat: s.dealer, stage: "opening", picked: null, drawn: null, discarder: null, started: now, deadline: now + turnLength(s) * 1000 };
     const req = ROUNDS[s.round - 1];
     log(s, now, "Round " + s.round + " dealt by " + nameOf(s, dealerPid) + ". Goal: " + goalText(req) + ".");
     return s;
@@ -446,12 +473,13 @@ const Engine = (() => {
       const taker = s.takeCalls[0];
       const taken = s.discard.pop();
       s.hands[taker].push(taken, takeTop(s, now));
+      gotCards(s, taker, s.hands[taker].slice(-2)); discardTaken(s);
       s.takes[taker] = (s.takes[taker] || 0) + 1;
       log(s, now, nameOf(s, taker) + " took the " + label(taken) + " plus a card from the pile.");
     }
     s.takeCalls = [];
     const c = takeTop(s, now);
-    s.hands[pid].push(c);
+    s.hands[pid].push(c); gotCards(s, pid, [c]);
     s.turn.stage = "play"; s.turn.drawn = c;
     log(s, now, nameOf(s, pid) + " drew from the pile.");
     return s;
@@ -461,7 +489,7 @@ const Engine = (() => {
     requireTurn(s, pid, ["draw"]);
     if (!s.discard.length) fail("The discard pile is empty.");
     const c = s.discard.pop();
-    s.hands[pid].push(c);
+    s.hands[pid].push(c); gotCards(s, pid, [c]); discardTaken(s);
     if (s.takeCalls.length) log(s, now, nameOf(s, pid) + " kept the " + label(c) + " instead of letting " + nameOf(s, s.takeCalls[0]) + " take it.");
     else log(s, now, nameOf(s, pid) + " picked up the " + label(c) + ".");
     s.takeCalls = [];
@@ -549,14 +577,31 @@ const Engine = (() => {
     if (cardId === s.turn.picked && hand.length > 1) fail("You can't discard the card you just picked up.");
     removeFromHand(s, pid, [cardId]);
     s.discard.push(cardId);
+    turnDone(s, pid, now);
     log(s, now, nameOf(s, pid) + " discarded the " + label(cardId) + ".");
     if (!hand.length) return endRound(s, pid, now);
     const seat = (s.turn.seat + 1) % s.players.length;
-    s.turn = { seat, stage: "draw", picked: null, drawn: null, discarder: pid, deadline: now + turnLength(s) * 1000 };
+    s.turn = { seat, stage: "draw", picked: null, drawn: null, discarder: pid, started: now, deadline: now + turnLength(s) * 1000 };
     s.takeCalls = [];
     return s;
   }
-  function checkOut(s, pid, now) { return s.hands[pid].length ? s : endRound(s, pid, now); }
+  function checkOut(s, pid, now) { if (s.hands[pid].length) return s; turnDone(s, pid, now); return endRound(s, pid, now); }
+
+  /* ---------- Game stats (for the end-of-game awards and player history) ----------
+     turns / turnMs: how many turns you finished and how long they took in total (fastest/slowest = average)
+     timeouts: turns where the clock ran out   discardsTaken: your discards someone else picked up (draw or TAKE)
+     jokers: jokers that landed in your hand, dealt or drawn, across the whole game */
+  function newStats() { return { turns: 0, turnMs: 0, timeouts: 0, discardsTaken: 0, jokers: 0 }; }
+  function statsFor(s, pid) { s.stats = s.stats || {}; return (s.stats[pid] = Object.assign(newStats(), s.stats[pid] || {})); }
+  function gotCards(s, pid, ids) { if (s.stats) statsFor(s, pid).jokers += ids.filter(isJoker).length; }
+  function discardTaken(s) { if (s.stats && s.turn && s.turn.discarder) statsFor(s, s.turn.discarder).discardsTaken++; }
+  function turnDone(s, pid, now) {
+    if (!s.stats || !s.turn || s.turn.statsDone || !s.turn.started) return;
+    const st = statsFor(s, pid);
+    st.turns++; st.turnMs += Math.max(0, Math.min(now, s.turn.deadline) - s.turn.started);
+    if (now >= s.turn.deadline) st.timeouts++;
+    s.turn.statsDone = true;
+  }
 
   /* ---------- Turn timer runs out ----------
      Decision: if you haven't drawn, you draw from the face-down pile (so any TAKE call goes through),
@@ -592,10 +637,70 @@ const Engine = (() => {
   function total(s, pid) { return (s.scores[pid] || []).reduce((a, b) => a + b, 0); }
   function nextRound(s, now) {
     if (s.phase !== "roundOver") fail("The round isn't over yet.");
-    if (s.round >= ROUNDS.length) { s.phase = "gameOver"; log(s, now, "Game over."); return s; }
+    if (s.round >= ROUNDS.length) {
+      s.phase = "gameOver"; s.gameOverAt = now; s.ready = {};
+      s.gameId = "g" + (s.gameStarted || now);     // one id per game, so saving its history twice does nothing
+      log(s, now, "Game over."); return s;
+    }
     s.round++; s.dealer = (s.dealer + 1) % s.players.length;   // deal moves one seat left
     return deal(s, now);
   }
+  /* ---------- End-of-game summary: stays up SUMMARY_MIN_SECONDS, then SUMMARY_READY_NEEDED
+     "Ready" taps (or SUMMARY_AUTO_SECONDS) empty the table back to the lobby so people sit down again ---------- */
+  function readyUp(s, pid, now) {
+    if (s.phase !== "gameOver") fail("The game isn't over yet.");
+    if (seatOf(s, pid) < 0) fail("Only players from this game can tap Ready.");
+    s.ready = s.ready || {};
+    if (s.ready[pid]) delete s.ready[pid]; else s.ready[pid] = true;
+    return settleSummary(s, now);
+  }
+  function readyCount(s) { return Object.keys(s.ready || {}).filter(pid => seatOf(s, pid) >= 0).length; }
+  function readyNeeded(s) { return Math.min(SUMMARY_READY_NEEDED, s.players.length); }
+  function settleSummary(s, now) {
+    if (s.phase !== "gameOver") return s;
+    const elapsed = now - (s.gameOverAt || now);
+    if ((elapsed >= SUMMARY_MIN_SECONDS * 1000 && readyCount(s) >= readyNeeded(s)) || elapsed >= SUMMARY_AUTO_SECONDS * 1000) {
+      const t = backToLobby(s, now); t.players = []; return t;   // everyone sits down again for the next game
+    }
+    return s;
+  }
+  // Places: lowest total is 1st; tied totals share a place (1st, 1st, 3rd ...)
+  function places(s) {
+    const rows = s.players.map(p => ({ pid: p.pid, name: p.name, total: total(s, p.pid) })).sort((a, b) => a.total - b.total);
+    rows.forEach((r, i) => { r.place = i && r.total === rows[i - 1].total ? rows[i - 1].place : i + 1; });
+    return rows;
+  }
+  // Everything saved to player history for one finished game
+  function gameRecord(s, now) {
+    return { id: s.gameId, at: s.gameOverAt || now, rounds: (s.scores[s.players[0].pid] || []).length,
+      players: places(s).map(r => {
+        const p = s.players[seatOf(s, r.pid)], st = statsFor(s, r.pid);
+        return { name: p.origName || p.name, shownAs: p.name, place: r.place, total: r.total, scores: (s.scores[r.pid] || []).slice(),
+          turns: st.turns, avgTurnSec: st.turns ? Math.round(st.turnMs / st.turns / 100) / 10 : null,
+          timeouts: st.timeouts, discardsTaken: st.discardsTaken, jokers: st.jokers };
+      }) };
+  }
+  // Awards: { key: { pids: [...tied winners], value } }. Turn-speed awards need at least one finished turn.
+  function awards(s) {
+    const pick = (valueOf, highest, filter = () => true) => {
+      const vals = s.players.filter(p => filter(p.pid)).map(p => ({ pid: p.pid, v: valueOf(p.pid) }));
+      if (!vals.length) return null;
+      const best = highest ? Math.max(...vals.map(x => x.v)) : Math.min(...vals.map(x => x.v));
+      return { pids: vals.filter(x => x.v === best).map(x => x.pid), value: best };
+    };
+    const avg = pid => { const st = statsFor(s, pid); return st.turnMs / st.turns / 1000; };
+    const played = pid => statsFor(s, pid).turns > 0;
+    const out = {
+      mostPoints: pick(pid => total(s, pid), true),
+      fastest: pick(avg, false, played),
+      slowest: pick(avg, true, played),
+      mostTaken: pick(pid => statsFor(s, pid).discardsTaken, true),
+      mostJokers: pick(pid => statsFor(s, pid).jokers, true),
+    };
+    for (const k of ["mostTaken", "mostJokers"]) if (out[k] && out[k].value === 0) out[k] = null;   // nobody gets an award for zero
+    return out;
+  }
+
   /* ---------- Turn timer: set it in the lobby, or vote on a change mid-game ----------
      In the lobby anyone can pick a new timer. Once a game is going, picking one opens a
      TIMER_VOTE_SECONDS vote; it passes with TIMER_VOTES_NEEDED yes votes (the person asking
@@ -687,9 +792,97 @@ const Engine = (() => {
     tryAddToMeld, jokerSlotFor, meldSpotLabel, seatOf, nameOf, current, goalText, canTake, total, winners,
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
-    turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote };
+    turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
+    readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
+
+/* HISTORY-START
+   Player history: every finished game is saved with each player's name matched to a player record.
+   Matching: emoji and symbols are ignored, case doesn't matter, and a name that starts with a known
+   player's name counts as them ("Max 🎉" and "Max!!" are both Max). Anything else is a new player.
+   Max can rename players or merge two records from the History page; merges are remembered, so old
+   and future games follow along. Stored shape:
+   { games: { id: record }, players: { key: { name, mergedInto? } }, aliases: { cleaned name: key } } */
+const History = (() => {
+  function blank() { return { games: {}, players: {}, aliases: {} }; }
+  // Firebase drops empty objects, so put them back
+  function normalize(h) { h = h || {}; h.games = h.games || {}; h.players = h.players || {}; h.aliases = h.aliases || {}; return h; }
+  // "Max 🎉!!" -> "Max"   (letters, numbers, spaces, apostrophes and hyphens are kept)
+  function cleanName(n) { return String(n || "").normalize("NFKC").replace(/[^\p{L}\p{N}\s'-]/gu, " ").replace(/\s+/g, " ").trim(); }
+  // database-safe key for a cleaned name: lowercase, spaces become _
+  function keyOf(clean) { return clean.toLowerCase().replace(/ /g, "_"); }
+  // Follow merges to the record that's actually in use
+  function canonical(h, key) { const seen = new Set(); while (h.players[key] && h.players[key].mergedInto && !seen.has(key)) { seen.add(key); key = h.players[key].mergedInto; } return key; }
+  // Find (or create) the player record for a typed name
+  function resolve(h, rawName, create = true) {
+    const clean = cleanName(rawName) || "Player";
+    const k = keyOf(clean);
+    if (h.aliases[k]) return canonical(h, h.aliases[k]);
+    if (h.players[k]) return canonical(h, k);
+    // starts with a known player's name, followed by nothing or a space ("Max the great" -> Max); longest match wins
+    let best = null;
+    for (const pk of Object.keys(h.players)) {
+      const pn = pk;  // keys are the lowercase names records were created with
+      if (k === pn || k.startsWith(pn + "_")) { if (!best || pn.length > best.length) best = pk; }
+    }
+    if (best) { if (create) h.aliases[k] = best; return canonical(h, best); }
+    if (!create) return null;
+    h.players[k] = { name: clean };
+    return k;
+  }
+  // Add one finished game (does nothing if it's already saved)
+  function addGame(h, rec) {
+    if (!rec || !rec.id || h.games[rec.id]) return h;
+    rec = JSON.parse(JSON.stringify(rec));
+    rec.players.forEach(p => { p.key = resolve(h, p.name); });
+    h.games[rec.id] = rec;
+    return h;
+  }
+  function rename(h, key, name) { const clean = cleanName(name); if (!clean || !h.players[key]) return h; h.players[key].name = clean; return h; }
+  // Fold one player's record into another's (their games now count for `into`)
+  function merge(h, from, into) {
+    from = canonical(h, from); into = canonical(h, into);
+    if (from === into || !h.players[from] || !h.players[into]) return h;
+    h.players[from].mergedInto = into;
+    return h;
+  }
+  function unmerge(h, key) { if (h.players[key]) delete h.players[key].mergedInto; return h; }
+  // One row per player (merged records folded in), for the spreadsheet view
+  function table(h) {
+    const rows = {};
+    for (const g of Object.values(h.games)) for (const p of g.players || []) {
+      const key = canonical(h, p.key || resolve(h, p.name, false) || keyOf(cleanName(p.name)));
+      const r = rows[key] || (rows[key] = { key, name: (h.players[key] || {}).name || p.name, games: 0, wins: 0, places: [], totals: [], best: null,
+        turns: 0, turnSec: 0, timeouts: 0, discardsTaken: 0, jokers: 0, names: new Set(), last: 0 });
+      r.games++; if (p.place === 1) r.wins++; r.places.push(p.place); r.totals.push(p.total);
+      r.best = r.best == null ? p.total : Math.min(r.best, p.total);
+      if (p.turns && p.avgTurnSec != null) { r.turns += p.turns; r.turnSec += p.avgTurnSec * p.turns; }
+      r.timeouts += p.timeouts || 0; r.discardsTaken += p.discardsTaken || 0; r.jokers += p.jokers || 0;
+      r.names.add(p.shownAs || p.name); r.last = Math.max(r.last, g.at || 0);
+    }
+    return Object.values(rows).map(r => Object.assign(r, {
+      avgScore: Math.round(r.totals.reduce((a, b) => a + b, 0) / r.games),
+      avgPlace: Math.round(r.places.reduce((a, b) => a + b, 0) / r.games * 10) / 10,
+      avgTurnSec: r.turns ? Math.round(r.turnSec / r.turns) : null,
+      names: [...r.names],
+    })).sort((a, b) => b.wins - a.wins || a.avgPlace - b.avgPlace || a.name.localeCompare(b.name));
+  }
+  // Spreadsheet download: one row per player per game
+  function csv(h) {
+    const cols = ["Date", "Game", "Player", "Name typed", "Place", "Total", "Round scores", "Turns", "Avg turn (s)", "Timeouts", "Discards others took", "Jokers"];
+    const q = v => { v = v == null ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    const lines = [cols.join(",")];
+    Object.values(h.games).sort((a, b) => a.at - b.at).forEach(g => (g.players || []).forEach(p => {
+      const key = canonical(h, p.key);
+      lines.push([new Date(g.at).toISOString().slice(0, 16).replace("T", " "), g.id, (h.players[key] || {}).name || p.name, p.shownAs || p.name,
+        p.place, p.total, (p.scores || []).join(" "), p.turns, p.avgTurnSec, p.timeouts, p.discardsTaken, p.jokers].map(q).join(","));
+    }));
+    return lines.join("\n");
+  }
+  return { blank, normalize, cleanName, keyOf, canonical, resolve, addGame, rename, merge, unmerge, table, csv };
+})();
+/* HISTORY-END */
 
 /* =====================================================================
    3. THIS PHONE — which seat(s) this phone plays, remembered between visits.
@@ -716,6 +909,7 @@ function adoptPid(pid, makeActive = true) { if (!myPids.includes(pid)) myPids.pu
      • Firebase (when FIREBASE_CONFIG is filled in): a plain web app, no Claude account needed
      • claude.ai's shared database (when this page is opened as a Claude artifact)
    ===================================================================== */
+let history = History.blank();   // player history (all finished games), kept up to date live
 let state = null, loaded = false, slow = false, dbProblem = null, busy = false;
 let backend = null;   // { subscribe(onState, onError), transact(fn), chatSubscribe(onMsgs), chatSend(msg) }
 let chat = [], chatLoaded = false;   // table chat messages: { pid, name, text, t }
@@ -737,6 +931,7 @@ function normalize(s) {
     s.hands[p.pid] = s.hands[p.pid] || []; s.scores[p.pid] = s.scores[p.pid] || [];
     if (s.down[p.pid] === undefined) s.down[p.pid] = false; if (s.takes[p.pid] === undefined) s.takes[p.pid] = 0;
   });
+  s.ready = s.ready || {}; s.stats = s.stats || {};
   if (s.timerVote) { s.timerVote.yes = s.timerVote.yes || {}; s.timerVote.no = s.timerVote.no || {}; }
   if (s.turn) for (const k of ["picked", "drawn", "discarder"]) if (s.turn[k] === undefined) s.turn[k] = null;
   return s;
@@ -747,11 +942,15 @@ async function firebaseBackend() {
   firebase.initializeApp(FIREBASE_CONFIG);
   const ref = firebase.database().ref("tables/" + TABLE_ID);
   const chatRef = firebase.database().ref("tables/" + TABLE_ID + "-chat");   // chat lives beside the game, so it survives new games
+  const histRef = firebase.database().ref("tables/" + TABLE_ID + "-history"); // player history, kept forever
   return {
     // Table chat: keep the latest CHAT_KEEP messages
     chatSubscribe(onMsgs) { chatRef.on("value", snap => { const v = snap.val(); onMsgs(v && v.msgs ? Object.values(v.msgs) : []); }); },
     async chatSend(msg) { await chatRef.transaction(cur => ({ msgs: ((cur && cur.msgs) ? Object.values(cur.msgs) : []).concat(msg).slice(-CHAT_KEEP) }), undefined, false); },
     subscribe(onState, onError) { ref.on("value", snap => onState(normalize(snap.val())), err => onError(err.code || "unavailable")); },
+    // Player history (tables/<table>-history): watch it, and change it safely with a transaction
+    historySubscribe(onHist) { histRef.on("value", snap => onHist(History.normalize(snap.val()))); },
+    async historyTransact(fn) { await histRef.transaction(cur => fn(History.normalize(cur ? clone(cur) : null)), undefined, false); },
     // A Firebase transaction re-runs our action if another phone saved first, so moves never collide
     async transact(fn) {
       let ruleError = null;
@@ -778,7 +977,17 @@ async function claudeBackend() {
   if (!db) return null;
   const gameRef = db.doc("tables/" + TABLE_ID), lockRef = db.doc("locks/" + TABLE_ID), holderId = newPid();
   const chatRef = db.doc("tables/" + TABLE_ID + "-chat");
+  const histRef = db.doc("tables/" + TABLE_ID + "-history"), histLock = db.doc("locks/" + TABLE_ID + "-history");
   return {
+    // Player history: watch it, and change it under a short lock
+    historySubscribe(onHist) { histRef.onSnapshot(snap => onHist(History.normalize(snap.exists ? clone(snap.data()) : null)), () => {}); },
+    async historyTransact(fn) {
+      let got = false;
+      for (let i = 0; i < 25 && !got; i++) { got = (await histLock.acquire({ holder: holderId, ttlMs: 1500 })).acquired; if (!got) await sleep(150 + Math.random() * 150); }
+      if (!got) throw new Error("History is busy. Try again in a moment.");
+      const snap = await histRef.get();
+      await histRef.set(fn(History.normalize(snap.exists ? clone(snap.data()) : null)));
+    },
     // Table chat: keep the latest CHAT_KEEP messages
     chatSubscribe(onMsgs) { chatRef.onSnapshot(snap => onMsgs(snap.exists && snap.data().msgs ? snap.data().msgs.slice() : []), () => {}); },
     async chatSend(msg) {
@@ -818,6 +1027,7 @@ async function connect() {
     if (chatLoaded && msgs.some(m => m.t > prevLast && !myPids.includes(m.pid))) Sound.play("chat");
     chat = msgs; chatLoaded = true; render();
   });
+  backend.historySubscribe(h => { history = h; if (ui.history) render(); });
   backend.subscribe(s => { clearTimeout(slowTimer); slow = false; loaded = true; state = s; onStateChange(); },
     code => { clearTimeout(slowTimer); dbProblem = code; render(); });
   setInterval(tick, 1000);
@@ -869,6 +1079,11 @@ function onStateChange() {
       showToast(p.name + " is now playing that hand on another phone.");
     }
   }
+  if (state && state.phase === "gameOver" && state.gameId && ui.savedGame !== state.gameId && backend) {
+    ui.savedGame = state.gameId;
+    const rec = Engine.gameRecord(state, Date.now());
+    backend.historyTransact(h => History.addGame(h, rec)).catch(() => { ui.savedGame = null; });
+  }
   playSoundsFor(soundPrev, state);
   soundPrev = state ? clone(state) : null;
   if (state && state.phase === "playing" && state.turn) {
@@ -892,6 +1107,16 @@ function onStateChange() {
 // Every second: update the clock, and if the player whose turn it is has run out of time, act for them
 function tick() {
   const el = document.getElementById("timer");
+  // End-of-game summary: count down, and send everyone to the lobby when it's time
+  if (state && state.phase === "gameOver" && state.gameOverAt) {
+    const el2 = document.getElementById("summary-left"), el3 = document.getElementById("summary-auto");
+    const sinceEnd = Date.now() - state.gameOverAt;
+    if (el2) el2.textContent = fmtTime(Math.max(0, Math.ceil((SUMMARY_MIN_SECONDS * 1000 - sinceEnd) / 1000)));
+    if (el3) el3.textContent = fmtTime(Math.max(0, Math.ceil((SUMMARY_AUTO_SECONDS * 1000 - sinceEnd) / 1000)));
+    if (ui.summaryOpen !== (sinceEnd >= SUMMARY_MIN_SECONDS * 1000)) { ui.summaryOpen = sinceEnd >= SUMMARY_MIN_SECONDS * 1000; render(); }
+    const due = sinceEnd >= SUMMARY_AUTO_SECONDS * 1000 || (ui.summaryOpen && Engine.readyCount(state) >= Engine.readyNeeded(state));
+    if (due && !ui.summaryBusy) { ui.summaryBusy = true; act((s, now) => Engine.settleSummary(s, now), { quiet: true }).finally(() => { ui.summaryBusy = false; }); }
+  }
   // Timer vote: count down on screen, and close it for everyone once time is up
   const v = state && state.timerVote;
   if (v) {
@@ -1030,16 +1255,23 @@ function playSoundsFor(prev, next) {
    6. DRAWING THE SCREEN — small helpers, then one function per screen.
    All names typed by players are set as text, never as HTML.
    ===================================================================== */
+/* Easter egg (Max's request): anyone named Jeff shows on screen as just 🐢. Only what's displayed
+   changes; the saved name stays "Jeff", so stats and history still count it as Jeff.
+   Catches "Jeff", "jeff 🎉", "Jeff!!" (any emoji/symbols right after the name go too). */
+const TURTLE_NAMES = /\bjeff\b(?:\s*(?:\p{Extended_Pictographic}|[\u200d\ufe0f!*~]|[\u{1F3FB}-\u{1F3FF}]))*/giu;
+function turtle(text) { return String(text).replace(TURTLE_NAMES, "🐢"); }
+
 function h(tag, props, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
     if (v == null || v === false) continue;
     if (k === "class") el.className = v;
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k === "text") el.textContent = v;
+    else if (k === "text") el.textContent = turtle(v);
+    else if (k === "aria-label") el.setAttribute(k, turtle(v));
     else el.setAttribute(k, v === true ? "" : v);
   }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(turtle(String(kid))));
   return el;
 }
 
@@ -1069,6 +1301,7 @@ function render() {
   else if (!state || state.phase === "lobby") app.append(screenLobby());
   else if (Engine.seatOf(state, me()) < 0 && !ui.watching) { app.append(screenWhoAreYou()); if (ui.takeover) { const t = takeoverSheet(state); if (t) app.append(t); } }
   else app.append(...screenGame());
+  if (ui.history && loaded) app.append(historySheet());
   if (ui.toast) app.append(h("div", { class: "toast", role: "status", text: ui.toast }));
   updateChat();
   window.scrollTo(0, scrollY);
@@ -1115,6 +1348,7 @@ function screenLobby() {
     h("div", { class: "row" },
       h("button", { class: "btn primary", disabled: busy || s.players.length < MIN_PLAYERS, onclick: () => act((st, now) => Engine.startGame(st, now)) },
         s.players.length < MIN_PLAYERS ? "Waiting for players" : "Deal round 1 (" + s.players.length + " players)")),
+    h("button", { class: "btn", onclick: () => { ui.history = true; render(); } }, "📊 Player history"),
     h("button", { class: "btn link", onclick: () => sit(true) }, "Add a test player on this phone (for trying the game alone)"),
     h("p", { class: "muted small", text: "Turn timer: " + Engine.turnLength(s) + " seconds (change it in Settings ⚙︎). When time runs out you automatically draw from the pile and discard that card." }));
 }
@@ -1458,6 +1692,7 @@ function builderView(s, my) {
 
 /* ---------- Round results and final standings ---------- */
 function scoreSheet(s) {
+  if (s.phase === "gameOver") return gameSummary(s);
   const lr = s.lastRound, over = s.phase === "gameOver";
   const win = over ? Engine.winners(s) : [];
   const rows = s.players.map(p => ({ p, last: lr ? lr.points[p.pid] : 0, tot: Engine.total(s, p.pid) })).sort((a, b) => a.tot - b.tot);
@@ -1471,6 +1706,102 @@ function scoreSheet(s) {
     over
       ? h("button", { class: "btn primary", disabled: busy, onclick: () => act((st, now) => Engine.backToLobby(st, now)) }, "Back to the lobby")
       : h("button", { class: "btn primary", disabled: busy, onclick: () => act((st, now) => Engine.nextRound(st, now)) }, s.round >= 7 ? "See final results" : "Deal round " + (s.round + 1))));
+}
+
+/* ---------- End-of-game summary: places, awards, stats, then Ready votes ---------- */
+const ORDINAL = n => n + (n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th");
+function gameSummary(s) {
+  const my = me(), seated = Engine.seatOf(s, my) >= 0;
+  const rows = Engine.places(s), aw = Engine.awards(s);
+  const names = pids => pids.map(pid => Engine.nameOf(s, pid)).join(" & ");
+  const medal = { 1: "🥇", 2: "🥈", 3: "🥉" };
+  const win = rows.filter(r => r.place === 1);
+  const sec = v => Math.round(v) + "s a turn";
+  const award = (icon, what, a, val) => a ? h("div", { class: "award" }, h("span", { class: "what", text: icon + " " + what }), h("span", { class: "who", text: names(a.pids) }), h("span", { class: "val", text: val(a.value) })) : null;
+  const sinceEnd = Date.now() - (s.gameOverAt || Date.now()), open = sinceEnd >= SUMMARY_MIN_SECONDS * 1000;
+  const ready = !!(s.ready && s.ready[my]), cnt = Engine.readyCount(s), need = Engine.readyNeeded(s);
+  return h("div", { class: "overlay" }, h("div", { class: "sheet full", role: "dialog", "aria-label": "Game summary" },
+    h("h2", { text: (win.length > 1 ? "Tie! " : "") + win.map(r => r.name).join(" & ") + (win.length > 1 ? " win!" : " wins!") }),
+    h("p", { class: "muted small", text: "Final totals after 7 rounds. Lowest score wins." }),
+    // 1st to 5th
+    h("div", { class: "podium" }, rows.map(r => h("div", { class: "pl" + (r.place === 1 ? " first" : "") },
+      h("span", { class: "pos", text: (medal[r.place] || "") + " " + ORDINAL(r.place) }), h("span", { class: "nm", text: r.name }), h("span", { class: "tot", text: r.total + " pts" })))),
+    // Awards
+    h("div", { class: "awards" },
+      award("🐌", "Most points", aw.mostPoints, v => v + " pts"),
+      award("⚡", "Fastest turns", aw.fastest, sec),
+      award("🐢", "Slowest turns", aw.slowest, sec),
+      award("🎁", "Most discards picked up by others", aw.mostTaken, v => v + (v === 1 ? " card" : " cards")),
+      award("🃏", "Most jokers", aw.mostJokers, v => v + (v === 1 ? " joker" : " jokers"))),
+    // Everyone's numbers
+    h("div", { class: "tablewrap" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Player", "Total", "Avg turn", "Timeouts", "Picked up", "Jokers"].map((t, i) => h("th", { class: i ? "num" : "", text: t })))),
+      h("tbody", {}, rows.map(r => { const st = Engine.statsFor(clone(s), r.pid);
+        return h("tr", {}, h("td", { text: r.name }), h("td", { class: "num", text: String(r.total) }),
+          h("td", { class: "num", text: st.turns ? Math.round(st.turnMs / st.turns / 1000) + "s" : "–" }), h("td", { class: "num", text: String(st.timeouts) }),
+          h("td", { class: "num", text: String(st.discardsTaken) }), h("td", { class: "num", text: String(st.jokers) })); })))),
+    h("p", { class: "muted small", text: "Picked up = your discards someone else took (drawn or TAKE). Saved to Player history." }),
+    // Moving on
+    open
+      ? h("p", { class: "small", text: cnt + " of " + need + " ready. When " + need + " players tap Ready, everyone goes back to the lobby." })
+      : h("p", { class: "small" }, "Take a look! Ready votes count in ", h("b", { id: "summary-left", text: "" }), "."),
+    h("p", { class: "muted small" }, "Back to the lobby automatically in ", h("span", { id: "summary-auto", text: "" }), "."),
+    h("div", { class: "row" },
+      seated ? h("button", { class: "btn " + (ready ? "" : "primary"), disabled: busy, "aria-pressed": String(ready), onclick: () => act((st, now) => Engine.readyUp(st, my, now)) },
+        ready ? "✓ Ready (tap to undo) · " + cnt + "/" + need : "Ready for the lobby · " + cnt + "/" + need) : null,
+      h("button", { class: "btn", onclick: () => { ui.history = true; render(); } }, "Player history"))));
+}
+
+/* ---------- Player history: spreadsheet of every player, past games, cleanup, download ---------- */
+function historySheet() {
+  const hist = history, rows = History.table(hist);
+  const close = () => { ui.history = false; ui.cleanup = false; render(); };
+  const games = Object.values(hist.games).sort((a, b) => b.at - a.at);
+  const fmtDate = t => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  const download = () => {
+    const blob = new Blob([History.csv(hist)], { type: "text/csv" });
+    const a = h("a", { href: URL.createObjectURL(blob), download: "sevens-player-history.csv" });
+    document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  };
+  const change = fn => backend.historyTransact(fn).catch(e => showToast(e.message || "Couldn't save that."));
+  let body;
+  if (ui.cleanup) {
+    // Cleanup: rename a player, or fold one record into another
+    const all = Object.entries(hist.players).map(([key, p]) => ({ key, ...p })).sort((a, b) => a.name.localeCompare(b.name));
+    const live = all.filter(p => !p.mergedInto);
+    body = [h("p", { class: "muted small", text: "Rename a player, or merge two records that are the same person. Merged games count for the player you pick, and future games under that name go there too." }),
+      ...all.map(p => {
+        const input = h("input", { type: "text", value: p.name, maxlength: "20", "aria-label": "Name for " + p.name });
+        const typed = rows.find(r => r.key === History.canonical(hist, p.key));
+        return h("div", { class: "cleanrow" },
+          p.mergedInto
+            ? h("div", { class: "row" }, h("span", { text: p.name + " → merged into " + ((hist.players[History.canonical(hist, p.key)] || {}).name || "?") }),
+                h("button", { class: "btn mini", onclick: () => change(x => History.unmerge(x, p.key)) }, "Undo merge"))
+            : h("div", {}, h("div", { class: "row" }, input, h("button", { class: "btn mini", onclick: () => change(x => History.rename(x, p.key, input.value)) }, "Rename")),
+                typed ? h("div", { class: "muted small", text: "Typed as: " + typed.names.join(", ") }) : null,
+                h("select", { "aria-label": "Merge " + p.name + " into", onchange: e => { if (e.target.value) change(x => History.merge(x, p.key, e.target.value)); } },
+                  h("option", { value: "", text: "Merge into another player…" }), live.filter(o => o.key !== p.key).map(o => h("option", { value: o.key, text: o.name })))));
+      }),
+      h("button", { class: "btn", onclick: () => { ui.cleanup = false; render(); } }, "Done cleaning up")];
+  } else {
+    body = [
+      rows.length ? h("div", { class: "tablewrap" }, h("table", {},
+        h("thead", {}, h("tr", {}, ["Player", "Games", "Wins", "Avg place", "Avg score", "Best", "Avg turn", "Timeouts", "Picked up", "Jokers"].map((t, i) => h("th", { class: i ? "num" : "", text: t })))),
+        h("tbody", {}, rows.map(r => h("tr", {}, h("td", { text: r.name }),
+          [r.games, r.wins, r.avgPlace, r.avgScore, r.best, r.avgTurnSec == null ? "–" : r.avgTurnSec + "s", r.timeouts, r.discardsTaken, r.jokers].map(v => h("td", { class: "num", text: String(v) }))))))) 
+        : h("p", { class: "muted", text: "No finished games yet. Stats appear here after your first full game." }),
+      games.length ? h("h3", { text: "Past games" }) : null,
+      ...games.slice(0, 30).map(g => h("div", { class: "small" }, h("b", { text: fmtDate(g.at) + ": " }),
+        (g.players || []).map(p => ORDINAL(p.place) + " " + ((hist.players[History.canonical(hist, p.key)] || {}).name || p.name) + " (" + p.total + ")").join(", "))),
+      h("div", { class: "row" },
+        h("button", { class: "btn", disabled: !games.length, onclick: download }, "Download spreadsheet"),
+        h("button", { class: "btn", disabled: !rows.length, onclick: () => { ui.cleanup = true; render(); } }, "Clean up names"))];
+  }
+  return h("div", { class: "overlay", onclick: e => { if (e.target === e.currentTarget) close(); } },
+    h("div", { class: "sheet full", role: "dialog", "aria-label": "Player history" },
+      h("div", { class: "row", style: "justify-content: space-between" }, h("h2", { text: ui.cleanup ? "Clean up names" : "Player history" }),
+        h("button", { class: "iconbtn", "aria-label": "Close player history", onclick: close }, "✕")),
+      ...body));
 }
 
 // Menu buttons for stepping out: post an invite in the chat, or cancel it
@@ -1564,6 +1895,8 @@ function settingsDrawer(s) {
         h("div", { class: "muted small", text: "When time runs out, the player automatically draws from the pile and discards that card." })),
       inGame && mine.length > 1 ? h("div", { class: "group" }, h("h3", { text: "Players on this phone" }),
         mine.map(p => h("button", { class: "seat", onclick: () => { activePid = p.pid; savePids(); resetSelection(); close(); } }, h("span", { class: "n", text: p.name }), p.pid === me() ? h("span", { class: "badge me", text: "Playing" }) : null))) : null,
+      h("div", { class: "group" }, h("h3", { text: "Player history" }),
+        h("button", { class: "btn", onclick: () => { ui.menu = false; ui.history = true; render(); } }, "📊 See everyone's stats")),
       h("div", { class: "group" }, h("h3", { text: "Sound" }),
         h("button", { class: "btn", onclick: () => { Sound.toggle(); render(); } }, Sound.muted ? "🔇 Sound is off. Turn it on" : "🔊 Sound is on. Turn it off"),
         h("div", { class: "muted small", text: "No sound? Check that your iPhone's ring/silent switch isn't on silent." })),
