@@ -131,7 +131,12 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .card.mini .jk { inset: auto; top: 2px; left: 0; width: 18px; font-size: 15px; }
 .card.mini .as { position: absolute; left: 0; width: 18px; top: 20px; display: flex; flex-direction: column; align-items: center; line-height: 1.05; font-size: 11px; color: var(--ink); font-family: var(--font-display); font-weight: 800; }
 .card.sel { transform: translateY(-10px); box-shadow: 0 0 0 3px var(--brass), 0 4px 8px rgba(0,0,0,.4); }
-.card.fresh::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--brass); }
+/* A card you just drew, picked up or TAKE'd: bright sky-blue glow plus a "NEW" tab, until your next discard */
+.card.fresh { box-shadow: 0 0 0 3px #5ec8ff, 0 0 14px 4px rgba(94,200,255,.75); animation: freshPulse 1.6s ease-in-out infinite; }
+.card.fresh.sel { box-shadow: 0 0 0 3px var(--brass), 0 0 0 6px #5ec8ff, 0 4px 10px rgba(0,0,0,.4); animation: none; }
+.card.fresh::after { content: "NEW"; position: absolute; left: 0; bottom: 0; padding: 1px 4px; border-radius: 0 6px 0 0; background: #5ec8ff; color: #0b2433; font: 800 10px/1.2 system-ui, sans-serif; letter-spacing: .5px; z-index: 2; }
+@keyframes freshPulse { 0%,100% { box-shadow: 0 0 0 3px #5ec8ff, 0 0 8px 2px rgba(94,200,255,.5); } 50% { box-shadow: 0 0 0 3px #5ec8ff, 0 0 18px 6px rgba(94,200,255,.9); } }
+@media (prefers-reduced-motion: reduce) { .card.fresh { animation: none; } }
 
 /* ---------- Hand + action dock (pinned to bottom) ---------- */
 .dock { position: sticky; bottom: var(--chat-h, 0px); background: var(--felt-deep); border-top: 1px solid var(--felt-line); margin-left: calc(-1 * max(12px, env(safe-area-inset-left, 0px))); margin-right: calc(-1 * max(12px, env(safe-area-inset-right, 0px))); padding: 8px max(12px, env(safe-area-inset-right, 0px)) 10px max(12px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 8px; }
@@ -478,7 +483,7 @@ const Engine = (() => {
     s.players.forEach(p => { s.hands[p.pid] = deck.splice(0, 11); s.down[p.pid] = false; s.takes[p.pid] = 0; gotCards(s, p.pid, s.hands[p.pid]); });
     const dealerPid = s.players[s.dealer].pid;
     s.hands[dealerPid].push(deck.pop()); gotCards(s, dealerPid, s.hands[dealerPid].slice(-1));
-    s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null;
+    s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null; s.fresh = {};
     s.phase = "playing";
     s.turn = { seat: s.dealer, stage: "opening", picked: null, drawn: null, discarder: null, started: now, deadline: now + turnLength(s) * 1000 };
     const req = ROUNDS[s.round - 1];
@@ -501,13 +506,13 @@ const Engine = (() => {
       const taker = s.takeCalls[0];
       const taken = s.discard.pop();
       s.hands[taker].push(taken, takeTop(s, now));
-      gotCards(s, taker, s.hands[taker].slice(-2)); discardTaken(s);
+      gotCards(s, taker, s.hands[taker].slice(-2)); markFresh(s, taker, s.hands[taker].slice(-2)); discardTaken(s);
       s.takes[taker] = (s.takes[taker] || 0) + 1;
       log(s, now, nameOf(s, taker) + " took the " + label(taken) + " plus a card from the pile.");
     }
     s.takeCalls = [];
     const c = takeTop(s, now);
-    s.hands[pid].push(c); gotCards(s, pid, [c]);
+    s.hands[pid].push(c); gotCards(s, pid, [c]); markFresh(s, pid, [c]);
     s.turn.stage = "play"; s.turn.drawn = c;
     log(s, now, nameOf(s, pid) + " drew from the pile.");
     return s;
@@ -517,7 +522,7 @@ const Engine = (() => {
     requireTurn(s, pid, ["draw"]);
     if (!s.discard.length) fail("The discard pile is empty.");
     const c = s.discard.pop();
-    s.hands[pid].push(c); gotCards(s, pid, [c]); discardTaken(s);
+    s.hands[pid].push(c); gotCards(s, pid, [c]); markFresh(s, pid, [c]); discardTaken(s);
     if (s.takeCalls.length) log(s, now, nameOf(s, pid) + " kept the " + label(c) + " instead of letting " + nameOf(s, s.takeCalls[0]) + " take it.");
     else log(s, now, nameOf(s, pid) + " picked up the " + label(c) + ".");
     s.takeCalls = [];
@@ -608,6 +613,7 @@ const Engine = (() => {
     if (cardId === s.turn.picked && hand.length > 1) fail("You can't discard the card you just picked up.");
     removeFromHand(s, pid, [cardId]);
     s.discard.push(cardId);
+    if (s.fresh) delete s.fresh[pid];   // your turn is over, so your new cards are no longer new
     turnDone(s, pid, now);
     log(s, now, nameOf(s, pid) + " discarded the " + label(cardId) + ".");
     if (!hand.length) return endRound(s, pid, now);
@@ -625,6 +631,10 @@ const Engine = (() => {
   function newStats() { return { turns: 0, turnMs: 0, timeouts: 0, discardsTaken: 0, jokers: 0 }; }
   function statsFor(s, pid) { s.stats = s.stats || {}; return (s.stats[pid] = Object.assign(newStats(), s.stats[pid] || {})); }
   function gotCards(s, pid, ids) { if (s.stats) statsFor(s, pid).jokers += ids.filter(isJoker).length; }
+  // New-card highlight: remember the cards a player just drew, picked up or TAKE'd.
+  // They stay marked "NEW" in that player's hand until the player's own next discard.
+  function markFresh(s, pid, ids) { s.fresh = s.fresh || {}; s.fresh[pid] = (s.fresh[pid] || []).concat(ids); }
+  function freshFor(s, pid) { return ((s.fresh || {})[pid] || []).filter(id => (s.hands[pid] || []).includes(id)); }
   function discardTaken(s) { if (s.stats && s.turn && s.turn.discarder) statsFor(s, s.turn.discarder).discardsTaken++; }
   function turnDone(s, pid, now) {
     if (!s.stats || !s.turn || s.turn.statsDone || !s.turn.started) return;
@@ -867,7 +877,7 @@ const Engine = (() => {
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
     turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
-    isBot, botMove, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
+    isBot, botMove, freshFor, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
 
@@ -1636,9 +1646,10 @@ function dock(s, my) {
         [["number", "By number"], ["suit", "By suit"]].concat(ui.order[my] ? [["custom", "My order"]] : []).map(([k, lbl]) => h("button", { class: ui.sort === k ? "on" : "", "aria-pressed": String(ui.sort === k), onclick: () => { ui.sort = k; local.set("sevens.sort2", k); render(); } }, lbl))),
       h("div", { class: "seg", role: "group", "aria-label": "Where aces go" },
         [[false, "A low"], [true, "A high"]].map(([k, lbl]) => h("button", { class: ui.acesHigh === k ? "on" : "", "aria-pressed": String(ui.acesHigh === k), onclick: () => { ui.acesHigh = k; local.set("sevens.acesHigh", k); render(); } }, lbl))))));
+  const freshIds = Engine.freshFor(s, my);   // cards you just drew / picked up / TAKE'd
   const handEl = h("div", { class: "hand", "aria-label": "Your hand. Press and hold a card to drag it to a new spot." }, shown.map(id => {
     const el = cardEl(id, {
-      selected: sel.includes(id), fresh: id === s.turn.drawn || id === s.turn.picked,
+      selected: sel.includes(id), fresh: freshIds.includes(id),
       onclick: () => { if (ui.justDragged) return; ui.selected = sel.includes(id) ? sel.filter(x => x !== id) : sel.concat(id); render(); },
     });
     el.dataset.id = id;
