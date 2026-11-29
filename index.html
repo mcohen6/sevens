@@ -504,6 +504,7 @@ const Engine = (() => {
     const dealerPid = s.players[s.dealer].pid;
     s.hands[dealerPid].push(deck.pop()); gotCards(s, dealerPid, s.hands[dealerPid].slice(-1));
     s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null; s.fresh = {}; s.idle = 0;
+    s.deals = (s.deals || 0) + 1;      // every phone plays the shuffle sound when this goes up
     s.phase = "playing";
     s.turn = { seat: s.dealer, stage: "opening", picked: null, drawn: null, discarder: null, started: now, deadline: now + turnLength(s) * 1000 };
     const req = ROUNDS[s.round - 1];
@@ -1792,11 +1793,18 @@ const Sound = (() => {
     chat: () => { tone(1320, 0, 0.07, "sine", 0.09); tone(1760, 0.07, 0.09, "sine", 0.07); },          // new chat message                                      // last seconds of your turn
     roundWin: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.12, 0.35, "triangle", 0.14)); }, // you went out
     roundEnd: () => { tone(440, 0, 0.25, "sine", 0.12, 330); },                             // someone else went out
+    // Deck being shuffled (between rounds): a riffle of quick card flicks, then the cards squaring up
+    shuffle: () => {
+      for (let i = 0; i < 26; i++) swish(i * 0.032 + Math.random() * 0.01, 0.022, 0.05 + Math.random() * 0.03);
+      for (let i = 0; i < 22; i++) swish(0.95 + i * 0.03 + Math.random() * 0.01, 0.022, 0.05 + Math.random() * 0.03);
+      swish(1.7, 0.28, 0.09);
+    },
     gameOver: () => { [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, i * 0.14, 0.4, "triangle", 0.14)); },
   };
   return {
     play(name) { if (muted || !ctx || ctx.state !== "running" || !effects[name]) return; try { effects[name](); } catch (e) {} },
     get muted() { return muted; },
+    get ready() { return !!ctx && ctx.state === "running"; },   // sound is unlocked on this phone (after the first tap)
     toggle() { muted = !muted; local.set("sevens.muted", muted); unlock(); if (!muted) this.play("play"); },
   };
 })();
@@ -1806,6 +1814,11 @@ let soundPrev = null;
 function playSoundsFor(prev, next) {
   if (!prev || !next || (next.seq || 0) <= (prev.seq || 0)) return;
   const my = me();
+  if (next.phase === "playing" && (next.deals || 0) > (prev.deals || 0)) {
+    Sound.play("shuffle");
+    if (myPids.includes(Engine.current(next))) setTimeout(() => Sound.play("yourTurn"), 2200);   // the dealer opens the round
+    return;
+  }
   if (next.phase === "gameOver" && prev.phase !== "gameOver") return Sound.play("gameOver");
   if (next.phase === "roundOver" && prev.phase === "playing") return Sound.play(next.lastRound && myPids.includes(next.lastRound.winner) ? "roundWin" : "roundEnd");
   if (next.phase !== "playing" || prev.phase !== "playing") return;
@@ -1815,7 +1828,8 @@ function playSoundsFor(prev, next) {
   const meldCards = st => (st.melds || []).reduce((a, m) => a + m.cards.length, 0);
   if (meldCards(next) > meldCards(prev)) return Sound.play("play");
   const turnPid = Engine.current(next);
-  if (next.turn.seat !== (prev.turn && prev.turn.seat) && turnPid === my) return Sound.play("yourTurn");
+  // "your turn" for any seat this phone plays (a phone holding test seats hears it for each of them)
+  if (next.turn.seat !== (prev.turn && prev.turn.seat) && myPids.includes(turnPid) && !Engine.aiOf(next, turnPid)) return Sound.play("yourTurn");
   if ((next.discard || []).length > (prev.discard || []).length) return Sound.play("discard");
   if (prev.turn && prev.turn.stage === "draw" && next.turn.stage === "play") return Sound.play("draw");
 }
