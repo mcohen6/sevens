@@ -1507,7 +1507,8 @@ async function claudeBackend() {
 // Several tables can run at once. This phone shows one of them (`currentTable`, remembered between
 // visits) and keeps a light watch on the others (`peeks`) so the lobby can list who's at each one.
 let tableApi = null;                         // the current table's game + chat (see backend.table)
-let currentTable = local.get("sevens.table", TABLE_ID);
+// A summon link can name a table (…/sevens/?table=family-t2); otherwise use the one this phone used last
+let currentTable = (() => { try { const q = new URLSearchParams(location.search).get("table"); if (q && /^[\w-]{1,40}$/.test(q)) return q; } catch (e) {} return local.get("sevens.table", TABLE_ID); })();
 let tableIds = [TABLE_ID];                   // every table, in order (Table 1, Table 2 ...)
 const peeks = {};                            // { tableId: latest state } for every table
 const peekOff = {};                          // { tableId: stop watching }
@@ -1992,6 +1993,7 @@ function screenLobby() {
             h("button", { class: "btn primary", disabled: busy, onclick: async () => { if (await act((st, now) => Engine.addBot(st, ui.botAi, now))) { ui.addingBot = false; render(); } } }, "Add bot"),
             h("button", { class: "btn ghost", onclick: () => { ui.addingBot = false; render(); } }, "Cancel")))
       : h("button", { class: "btn", onclick: () => { ui.addingBot = true; render(); } }, "🤖 Add a bot")) : null,
+    h("button", { class: "btn", onclick: summonPlayers }, "📣 Summon players"),
     h("button", { class: "btn", onclick: () => { ui.history = true; render(); } }, "📊 Player history"),
     h("button", { class: "btn link", onclick: () => sit(true) }, "Add a test player on this phone (for trying the game alone)"),
     h("p", { class: "muted small", text: "Turn timer: " + Engine.turnLength(s) + " seconds (change it in Settings ⚙︎). When time runs out you automatically draw from the pile and discard that card." }));
@@ -2017,6 +2019,26 @@ function tablesBar() {
           h("span", { class: "tp", text: names }));
       }),
       canNew ? h("button", { class: "tchip new", disabled: busy, onclick: startNewTable }, h("b", { text: "＋ Start new table" }), h("span", { class: "tp", text: "Every table is playing" })) : null));
+}
+
+/* ---------- Summon players: a ready-made text with the link, sent from your own phone ----------
+   Opens the iPhone share sheet (pick Messages and the family group chat), or Messages directly if
+   sharing isn't available, or copies the text as a last resort. Nothing is sent without you pressing Send. */
+function summonText() {
+  const s = state || Engine.newTable();
+  const url = location.origin + location.pathname + (currentTable !== TABLE_ID ? "?table=" + encodeURIComponent(currentTable) : "");
+  const open = MAX_PLAYERS - s.players.length;
+  const who = s.players.filter(p => !p.ai).map(p => turtle(p.name));
+  const where = tableIds.length > 1 ? " at " + tableName(currentTable) : "";
+  const line = "🃏 Who's up for Sevens?" + (who.length ? " " + who.join(", ") + (who.length > 1 ? " are" : " is") + " at the table" + where + "." : "")
+    + (open > 0 ? " " + open + (open > 1 ? " seats" : " seat") + " open." : "");
+  return { text: line + " Join here: " + url, url };
+}
+async function summonPlayers() {
+  const { text } = summonText();
+  if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if (e && e.name === "AbortError") return; } }
+  if (/iPhone|iPad|Android/i.test(navigator.userAgent)) { location.href = "sms:&body=" + encodeURIComponent(text); return; }
+  try { await navigator.clipboard.writeText(text); showToast("Copied! Paste it into a text to the family."); } catch (e) { showToast(text); }
 }
 
 /* ---------- Joining mid-game from a new phone ---------- */
