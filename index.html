@@ -261,6 +261,10 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tablewrap td.num, .tablewrap th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tablewrap td:first-child, .tablewrap th:first-child { position: sticky; left: 0; background: var(--felt); }
 .sheet.full { max-height: 92vh; }
+/* Results sheet header with its ✕, and the slim bar left after closing it */
+.shead { flex-wrap: nowrap; align-items: flex-start; } .shead .closex { flex: 0 0 auto; width: 40px; height: 40px; font-size: calc(16px * var(--ts, 1)); }
+.resultsbar { position: sticky; bottom: calc(var(--chat-h, 0px) + 8px); z-index: 4; background: var(--felt-deep); border: 1px solid var(--brass); border-radius: 12px; padding: 10px 12px; margin-block: 8px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.4); }
+.resultsbar .rt { font-family: var(--font-display); font-weight: 800; font-size: calc(17px * var(--ts, 1)); }
 /* Card-frame touch: a thin brass line just inside every sheet's edge, like the border printed on a card */
 .sheet { box-shadow: inset 0 0 0 5px var(--felt), inset 0 0 0 6px rgba(224,178,74,.35), 0 12px 30px rgba(0,0,0,.45); }
 .cleanrow { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--felt-line); }
@@ -2282,7 +2286,9 @@ function screenGame() {
   out.push(table);
 
   if (seated && s.phase === "playing") out.push(dock(s, my));
-  if (s.phase === "roundOver" || s.phase === "gameOver") out.push(scoreSheet(s));
+  // Round / game results: a sheet over the table. Anyone can close it on their own phone (Max's request);
+  // a slim bar then stays at the bottom with the scores button and the next step.
+  if (s.phase === "roundOver" || s.phase === "gameOver") out.push(ui.closedSheet === sheetKey(s) ? resultsBar(s) : scoreSheet(s));
   if (s.phase === "paused") out.push(pausedSheet(s));
   if (ui.menu) out.push(settingsDrawer(s));
   if (ui.takeover) out.push(takeoverSheet(s));
@@ -2637,6 +2643,17 @@ function builderView(s, my) {
 }
 
 /* ---------- Round results and final standings ---------- */
+// Which results sheet is showing (so closing one round's scores doesn't hide the next round's)
+function sheetKey(s) { return s.phase + ":" + s.round + ":" + (s.gameId || s.gameStarted || ""); }
+function closeSheet() { ui.closedSheet = sheetKey(state); render(); }
+function closeBtn() { return h("button", { class: "iconbtn closex", "aria-label": "Close and look at the table", onclick: closeSheet }, "✕"); }
+// The slim bar shown after closing the results: reopen them, or go on
+function resultsBar(s) {
+  const reopen = h("button", { class: "btn", onclick: () => { ui.closedSheet = null; render(); } }, s.phase === "gameOver" ? "🏆 Results" : "📋 Scores");
+  const next = s.phase === "gameOver" ? null
+    : h("button", { class: "btn primary", disabled: busy, onclick: () => act((st, now) => Engine.nextRound(st, now)) }, s.round >= 7 ? "See final results" : "Deal round " + (s.round + 1));
+  return h("div", { class: "resultsbar" }, h("span", { class: "rt", text: s.phase === "gameOver" ? "Game over" : "Round " + s.round + " is over" }), h("div", { class: "row" }, reopen, next));
+}
 function scoreSheet(s) {
   if (s.phase === "gameOver") return gameSummary(s);
   const lr = s.lastRound, over = s.phase === "gameOver";
@@ -2644,7 +2661,7 @@ function scoreSheet(s) {
   const rows = s.players.map(p => ({ p, last: lr ? lr.points[p.pid] : 0, tot: Engine.total(s, p.pid) })).sort((a, b) => a.tot - b.tot);
   const title = over ? (win.length > 1 ? "Tie! " : "") + win.map(pid => Engine.nameOf(s, pid)).join(" & ") + (win.length > 1 ? " win" : " wins") : lr && lr.winner ? Engine.nameOf(s, lr.winner) + " went out" : lr ? "Round ended by vote" : "Round over";
   return h("div", { class: "overlay" }, h("div", { class: "sheet", role: "dialog", "aria-label": "Scores" },
-    h("h2", { text: title }),
+    h("div", { class: "row shead" }, h("h2", { text: title, style: "flex:1" }), closeBtn()),
     h("p", { class: "muted", text: over ? "Final totals after 7 rounds. Lowest score wins." : "Round " + s.round + " of 7 is done. Points are the cards left in each hand." }),
     h("table", { class: "scores" },
       h("thead", {}, h("tr", {}, h("th", { text: "Player" }), h("th", { class: "num", text: over ? "Last round" : "This round" }), h("th", { class: "num", text: "Total" }))),
@@ -2683,7 +2700,7 @@ function gameSummary(s) {
   const sinceEnd = Date.now() - (s.gameOverAt || Date.now()), open = sinceEnd >= SUMMARY_MIN_SECONDS * 1000;
   const ready = !!(s.ready && s.ready[my]), cnt = Engine.readyCount(s), need = Engine.readyNeeded(s);
   return h("div", { class: "overlay" }, h("div", { class: "sheet full", role: "dialog", "aria-label": "Game summary" },
-    h("h2", { text: (win.length > 1 ? "Tie! " : "") + win.map(r => r.name).join(" & ") + (win.length > 1 ? " win!" : " wins!") }),
+    h("div", { class: "row shead" }, h("h2", { text: (win.length > 1 ? "Tie! " : "") + win.map(r => r.name).join(" & ") + (win.length > 1 ? " win!" : " wins!"), style: "flex:1" }), closeBtn()),
     h("p", { class: "muted small", text: "Final totals after 7 rounds. Lowest score wins." }),
     // 1st to 5th
     h("div", { class: "podium" }, rows.map(r => h("div", { class: "pl" + (r.place === 1 ? " first" : "") },
