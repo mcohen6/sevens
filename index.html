@@ -235,6 +235,8 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tablewrap input.pts { width: 54px; min-height: 32px; padding: 4px 6px; font: inherit; font-size: 16px; text-align: right; color: var(--text); background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 6px; }
 .row.rounds > .btn { flex: 0 0 auto; min-width: 36px; }
 .pausebtns { display: flex; flex-direction: column; gap: 8px; }
+.botpick { display: flex; flex-direction: column; gap: 6px; }
+.botpick .row > span { width: 52px; }
 /* Table picker */
 .tables { display: flex; flex-direction: column; gap: 6px; }
 .tables h3 { font-size: calc(12px * var(--ts, 1)); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
@@ -458,6 +460,8 @@ const Engine = (() => {
       handoffs: {},     // handoffs: seats whose player has invited someone to take over { pid: time }
       turnSeconds: TURN_SECONDS,  // current turn timer for this table (changed in Settings)
       timerVote: null,            // open vote to change the timer mid-game (see below)
+      seatVote: null,             // open vote about a player who keeps missing turns { target, ends, votes, ai }
+      missed: {},                 // timed-out turns in a row, per player
       stats: {} };                // per-player game stats for the end-of-game awards (see "Game stats")          // open vote to change the timer mid-game { secs, by, yes: {pid:true}, no: {pid:true}, ends }
   }
   // `device` is a random id for the phone that holds this seat (used when a seat is handed off)
@@ -486,7 +490,7 @@ const Engine = (() => {
     s.scores = {}; s.players.forEach(p => { s.scores[p.pid] = []; });
     s.round = 1; s.dealer = 0; s.log = [];
     s.stats = {}; s.players.forEach(p => { s.stats[p.pid] = newStats(); });
-    s.devUsed = false;
+    s.devUsed = false; s.missed = {}; s.seatVote = null;
     s.gameStarted = now;
     log(s, now, "New game started.");
     return deal(s, now);
@@ -630,6 +634,8 @@ const Engine = (() => {
     removeFromHand(s, pid, [cardId]);
     s.discard.push(cardId);
     s.idle = 0;                          // a real move; timeout() puts its own count back afterwards
+    if (s.missed) delete s.missed[pid];
+    if (s.seatVote && s.seatVote.target === pid) { s.seatVote = null; log(s, now, nameOf(s, pid) + " is back, so the vote is off."); }
     if (s.fresh) delete s.fresh[pid];   // your turn is over, so your new cards are no longer new
     turnDone(s, pid, now);
     log(s, now, nameOf(s, pid) + " discarded the " + label(cardId) + ".");
@@ -707,6 +713,287 @@ const Engine = (() => {
     return s;
   }
 
+
+  /* ---------- Computer players (bots that play like a person) ----------
+     A seat with `ai: { speed, smarts }` is played by the computer.
+       speed  "slow" | "medium" | "fast": how long it "thinks" each turn (AI_SPEED_SECONDS, ± a bit)
+       smarts "dumb" | "medium" | "smart": how good its choices are
+     It draws partway into its think time and finishes the turn at the end, so everyone can follow
+     along, and it waits AI_TAKE_DELAY seconds before calling TAKE so people get the first chance. */
+  const AI_SPEED_SECONDS = { slow: 60, medium: 30, fast: 15 };   // Max: 60 / 30 / 15 second turns
+  const AI_TAKE_DELAY = [3, 6];          // seconds into a turn before a bot may call TAKE (random in this range)
+  function aiOf(s, pid) { const p = s.players[seatOf(s, pid)]; return p && p.ai ? p.ai : null; }
+  // A steady "random" number per turn, so every phone agrees on the bot's timing
+  function turnRand(s, salt) { const x = Math.sin(((s.turn ? s.turn.started : 0) % 1e7) * 0.0137 + (s.turn ? s.turn.seat : 0) * 77.1 + salt * 49.297) * 23328.1; return x - Math.floor(x); }
+  function aiThinkMs(s, ai) {
+    const base = AI_SPEED_SECONDS[ai.speed] || 30;
+    const ms = Math.round(base * (0.75 + 0.5 * turnRand(s, 1)) * 1000);
+    return s.turn ? Math.min(ms, Math.max(2000, s.turn.deadline - s.turn.started - 4000)) : ms;   // always finish before the clock runs out
+  }
+
+  // Try an action; if it breaks a rule, put the state back exactly as it was
+  function attempt(s, f) {
+    const backup = JSON.stringify(s);
+    try { f(); return true; }
+    catch (e) { Object.keys(s).forEach(k => delete s[k]); Object.assign(s, JSON.parse(backup)); return false; }
+  }
+
+  // How much a card is worth keeping: jokers most, then cards that pair up or sit near same-suit cards
+  // `req` (this round's goal) weights pairs for set rounds and same-suit neighbours for run rounds
+  function keepScore(hand, id, req) {
+    if (isJoker(id)) return 100;
+    const c = card(id); let sc = 0;
+    const setW = !req || req.sets ? 1 : 0.15, runW = !req || req.runs ? 1 : 0.15;
+    hand.forEach(o => {
+      if (o === id || isJoker(o)) return;
+      const d = card(o);
+      if (d.rank === c.rank) sc += 3 * setW;
+      if (d.suit === c.suit) {
+        const gap = Math.min(...runValues(id).flatMap(a => runValues(o).map(b => Math.abs(a - b))));
+        if (gap === 1) sc += 3 * runW; else if (gap === 2) sc += 2 * runW; else if (gap === 3) sc += 0.5 * runW;
+      }
+    });
+    return sc;
+  }
+
+  // Find the round's required melds in a hand. Returns [{type, cards}] or null.
+  // Prefers using fewer jokers and more cards.
+  function findMelds(hand, req) {
+    const nat = hand.filter(id => !isJoker(id)), jokers = hand.filter(isJoker);
+    const cands = [];   // { type, nat: [ids], j: jokers needed }
+    // Sets: by rank. All of a rank, and (when there are 3+) the first three / the rest, so two sets can share a rank
+    const byRank = {};
+    nat.forEach(id => { (byRank[card(id).rank] = byRank[card(id).rank] || []).push(id); });
+    Object.values(byRank).forEach(ids => {
+      const add = g => { if (g.length) cands.push({ type: "set", nat: g, j: Math.max(0, 3 - g.length) }); };
+      add(ids);
+      if (ids.length > 3) { add(ids.slice(0, 3)); add(ids.slice(3)); }
+    });
+    // Runs: by suit, every window of 4–8 spots (ace low or high), jokers fill the gaps
+    ["S", "H", "D", "C"].forEach(suit => {
+      const at = {};   // value -> card ids (two decks, so up to two of each)
+      nat.forEach(id => { const c = card(id); if (c.suit !== suit) return; runValues(id).forEach(v => { (at[v] = at[v] || []).push(id); }); });
+      // copy 0 uses the first card of each value, copy 1 the second where there is one (so two runs can share a suit)
+      for (let copy = 0; copy < 2; copy++) for (let low = 1; low <= 11; low++) for (let len = 4; len <= 8 && low + len - 1 <= 14; len++) {
+        const ids = []; let miss = 0, used = new Set();
+        for (let v = low; v < low + len; v++) {
+          const list = (at[v] || []).filter(id => !used.has(id)), id = list[Math.min(copy, list.length - 1)];
+          if (id != null) { ids.push(id); used.add(id); } else miss++;
+        }
+        if (ids.length && miss <= jokers.length) cands.push({ type: "run", nat: ids, j: miss });
+      }
+    });
+    let best = null;
+    const need = { set: req.sets, run: req.runs };
+    (function pick(start, chosen, usedIds, jUsed, left) {
+      if (!left.set && !left.run) {
+        const score = chosen.reduce((a, c) => a + c.nat.length, 0) - jUsed * 2;
+        if (!best || score > best.score) best = { score, chosen: chosen.slice(), jUsed };
+        return;
+      }
+      for (let i = start; i < cands.length; i++) {
+        const c = cands[i];
+        if (!left[c.type] || jUsed + c.j > jokers.length || c.nat.some(id => usedIds.has(id))) continue;
+        c.nat.forEach(id => usedIds.add(id)); chosen.push(c); left[c.type]--;
+        pick(i + 1, chosen, usedIds, jUsed + c.j, left);
+        left[c.type]++; chosen.pop(); c.nat.forEach(id => usedIds.delete(id));
+      }
+    })(0, [], new Set(), 0, Object.assign({}, need));
+    if (!best) return null;
+    const jq = jokers.slice();
+    const groups = best.chosen.map(c => ({ type: c.type, cards: c.nat.concat(jq.splice(0, c.j)) }));
+    return groups.every(g => g.type === "set" ? validSet(g.cards) : !!arrangeRun(g.cards)) ? groups : null;
+  }
+
+  // Should this bot take the top discard on its turn?
+  function aiWantsDiscard(s, pid, ai) {
+    const top = s.discard[s.discard.length - 1]; if (top == null) return false;
+    if (ai.smarts === "dumb") return turnRand(s, 2) < 0.3;
+    if (isJoker(top)) return true;
+    const hand = s.hands[pid];
+    if (s.down[pid]) return s.melds.some(m => !!tryAddToMeld(m, [top]));   // after going down, only if it plays straight away
+    const req = ROUNDS[s.round - 1], sc = keepScore(hand.concat(top), top, req);
+    // smart: grab it when it finishes the round's melds, otherwise only when it clearly helps
+    if (ai.smarts === "smart") return (!findMelds(hand, req) && !!findMelds(hand.concat(top), req)) || sc >= 6;
+    return sc >= 5;
+  }
+  // Should this bot call TAKE on the top discard (out of turn)?
+  function aiWantsTake(s, pid, ai) {
+    if (!canTake(s, pid)) return false;
+    const top = s.discard[s.discard.length - 1];
+    if (ai.smarts === "dumb") return turnRand(s, 3 + seatOf(s, pid)) < 0.08;
+    const smart = ai.smarts === "smart";
+    if (s.hands[pid].length > (smart ? 12 : 14)) return false;   // a smart bot doesn't load up on extra cards
+    return isJoker(top) || keepScore(s.hands[pid].concat(top), top, ROUNDS[s.round - 1]) >= (smart ? 7 : 6);
+  }
+  // Which card to throw away
+  function aiDiscardPick(s, pid, ai) {
+    const hand = s.hands[pid];
+    let options = hand.filter(id => id !== s.turn.picked);
+    if (!options.length) options = hand.slice();
+    const noJ = options.filter(id => !isJoker(id)); if (noJ.length) options = noJ;
+    if (ai.smarts === "dumb") return options[Math.floor(turnRand(s, 4) * options.length)];
+    const value = id => keepScore(hand, id, ai.smarts === "medium" && turnRand(s, 6) < 0.5 ? null : ROUNDS[s.round - 1]) - points(id) / 10
+      + (s.down[pid] && s.melds.some(m => !!tryAddToMeld(m, [id])) ? 50 : 0);   // keep cards that can still be played
+    const ranked = options.slice().sort((a, b) => value(a) - value(b));
+    // medium sometimes throws its 2nd or 3rd worst card instead of the worst (it's not perfect)
+    if (ai.smarts === "medium" && turnRand(s, 7) < 0.35) return ranked[Math.min(ranked.length - 1, 1 + Math.floor(turnRand(s, 8) * 2))];
+    return ranked[0];
+  }
+  // After going down: play cards onto melds (and, if smart, swap out jokers and use them)
+  function aiPlayOff(s, pid, ai, now) {
+    if (ai.smarts === "dumb") return;
+    for (let guard = 0; guard < 30 && s.phase === "playing" && s.hands[pid].length; guard++) {
+      const hand = s.hands[pid];
+      let done = false;
+      // real cards first; a joker only when it lets you get rid of your last cards
+      const order = hand.filter(id => !isJoker(id)).concat(hand.length <= 2 ? hand.filter(isJoker) : []);
+      for (const id of order) {
+        for (const m of s.melds) if (tryAddToMeld(m, [id]) && attempt(s, () => addToMeld(s, pid, m.id, [id], now))) { done = true; break; }
+        if (done) break;
+      }
+      if (!done && ai.smarts === "smart") {
+        outer: for (const m of s.melds) for (const id of hand) {
+          if (jokerSlotFor(m, id) < 0) continue;
+          for (const t of s.melds) if (attempt(s, () => swapJoker(s, pid, m.id, id, t.id, now))) { done = true; break outer; }
+        }
+      }
+      if (!done) break;
+    }
+  }
+  // One step of a computer player's own turn (called often; does nothing until it's time)
+  function aiStep(s, now) {
+    if (s.phase !== "playing" || !s.turn) fail("not a bot turn");
+    const pid = current(s), ai = aiOf(s, pid);
+    if (!ai) fail("not a bot turn");
+    const think = aiThinkMs(s, ai), elapsed = now - (s.turn.started || now);
+    if (s.turn.stage === "draw") {
+      if (elapsed < think * 0.4) fail("not yet");
+      if (aiWantsDiscard(s, pid, ai) && attempt(s, () => drawDiscard(s, pid, now))) return s;
+      drawDeck(s, pid, now); return s;
+    }
+    if (elapsed < think) fail("not yet");
+    if (s.turn.stage === "play") {
+      if (!s.down[pid]) {
+        const groups = findMelds(s.hands[pid], ROUNDS[s.round - 1]);
+        if (groups) attempt(s, () => goDown(s, pid, groups, now));
+        if (s.phase !== "playing") return s;
+      }
+      if (s.down[pid]) aiPlayOff(s, pid, ai, now);
+      if (s.phase !== "playing") return s;
+    }
+    return discard(s, pid, aiDiscardPick(s, pid, ai), now);
+  }
+  // Any computer player that wants the top discard calls TAKE, a few seconds into someone else's turn
+  function aiTakes(s, now) {
+    if (s.phase !== "playing" || !s.turn || s.turn.stage !== "draw") fail("nothing to do");
+    const wait = (AI_TAKE_DELAY[0] + (AI_TAKE_DELAY[1] - AI_TAKE_DELAY[0]) * turnRand(s, 5)) * 1000;
+    if (now - (s.turn.started || now) < wait) fail("not yet");
+    const callers = s.players.filter(p => p.ai && aiWantsTake(s, p.pid, p.ai));
+    if (!callers.length) fail("nothing to do");
+    callers.forEach(p => callTake(s, p.pid, now));
+    return s;
+  }
+  // When a bot's turn or TAKE is due (for the screen's clock), or null if nothing to do
+  function aiDue(s) {
+    if (s.phase !== "playing" || !s.turn) return null;
+    const ai = aiOf(s, current(s));
+    if (ai) { const t = aiThinkMs(s, ai); return s.turn.started + (s.turn.stage === "draw" ? t * 0.4 : t); }
+    if (s.turn.stage === "draw" && s.players.some(p => p.ai && canTake(s, p.pid))) return s.turn.started + (AI_TAKE_DELAY[0] + (AI_TAKE_DELAY[1] - AI_TAKE_DELAY[0]) * turnRand(s, 5)) * 1000;
+    return null;
+  }
+
+
+  /* ---------- Bots in the lobby (Max's request) ----------
+     Anyone can fill an empty seat with a computer player before the game starts. */
+  const AI_SMARTS_LABEL = { dumb: "Dumber", medium: "Medium", smart: "Smarter" };
+  const AI_SPEED_LABEL = { slow: "Slow", medium: "Medium", fast: "Fast" };
+  function addBot(s, ai, now) {
+    if (s.phase !== "lobby") fail("Bots can only sit down before the game starts.");
+    if (s.players.length >= MAX_PLAYERS) fail("The table is full (" + MAX_PLAYERS + " players).");
+    ai = { speed: AI_SPEED_SECONDS[ai && ai.speed] ? ai.speed : "medium", smarts: AI_SMARTS_LABEL[ai && ai.smarts] ? ai.smarts : "medium" };
+    let n = 1; while (s.players.some(p => p.name === "🤖 Bot " + n)) n++;
+    const pid = "bot" + now.toString(36) + n;
+    s.players.push({ pid, name: "🤖 Bot " + n, device: null, bot: true, ai });
+    log(s, now, "🤖 Bot " + n + " (" + AI_SPEED_LABEL[ai.speed] + ", " + AI_SMARTS_LABEL[ai.smarts] + ") sat down.");
+    return s;
+  }
+
+  /* ---------- A player who keeps missing turns (Max's request) ----------
+     After SEAT_VOTE_MISSES timed-out turns in a row, everyone else gets a SEAT_VOTE_SECONDS vote:
+       boot    — their cards are shuffled into the draw pile and the game goes on without them
+       replace — post an invite so someone else can take over their hand (the usual hand-off)
+       bot     — a computer player takes over the seat (they can tap "That's me" to take it back)
+     The first choice with a majority of the other players wins. No decision = carry on as normal,
+     and the vote comes back after another SEAT_VOTE_MISSES misses. */
+  const SEAT_VOTE_MISSES = 3, SEAT_VOTE_SECONDS = 60;
+  function seatVoters(s, target) { return s.players.filter(p => p.pid !== target && !p.ai); }
+  function seatVotesNeeded(s, target) { return Math.floor(seatVoters(s, target).length / 2) + 1; }
+  function noteMiss(s, pid, now) {
+    s.missed = s.missed || {};
+    s.missed[pid] = (s.missed[pid] || 0) + 1;
+    const p = s.players[seatOf(s, pid)];
+    if (s.phase === "playing" && p && !p.ai && !s.seatVote && s.missed[pid] % SEAT_VOTE_MISSES === 0 && seatVoters(s, pid).length) {
+      s.seatVote = { target: pid, ends: now + SEAT_VOTE_SECONDS * 1000, votes: {} };
+      log(s, now, nameOf(s, pid) + " has missed " + s.missed[pid] + " turns in a row. Vote on what to do.");
+    }
+  }
+  // choice: "boot" | "replace" | "bot"; ai: { speed, smarts } (used if bot wins)
+  function voteSeat(s, pid, choice, ai, now) {
+    const v = s.seatVote;
+    if (!v) fail("There's no vote right now.");
+    if (pid === v.target) fail("Everyone else decides this one.");
+    if (!seatVoters(s, v.target).some(p => p.pid === pid)) fail("Only players at the table can vote.");
+    if (!["boot", "replace", "bot"].includes(choice)) fail("Pick boot, replace or bot.");
+    v.votes = v.votes || {};
+    v.votes[pid] = choice;
+    if (choice === "bot" && !v.ai) v.ai = { speed: (ai && ai.speed) || "medium", smarts: (ai && ai.smarts) || "medium" };
+    return settleSeatVote(s, now);
+  }
+  function seatVoteCount(s, choice) { const v = s.seatVote; return v ? Object.keys(v.votes || {}).filter(pid => v.votes[pid] === choice && seatOf(s, pid) >= 0).length : 0; }
+  function settleSeatVote(s, now) {
+    const v = s.seatVote; if (!v) return s;
+    if (seatOf(s, v.target) < 0) { s.seatVote = null; return s; }
+    const need = seatVotesNeeded(s, v.target);
+    const win = ["boot", "replace", "bot"].find(c => seatVoteCount(s, c) >= need);
+    if (win) { s.seatVote = null; return applySeatChoice(s, v.target, win, v.ai, now); }
+    if (now >= v.ends) { s.seatVote = null; log(s, now, "No decision about " + nameOf(s, v.target) + ", so the game carries on."); }
+    return s;
+  }
+  function applySeatChoice(s, pid, choice, ai, now) {
+    const name = nameOf(s, pid);
+    if (choice === "replace") { log(s, now, "The table voted to find a replacement for " + name + "."); return inviteHandoff(s, pid, now); }
+    if (choice === "bot") {
+      const p = s.players[seatOf(s, pid)];
+      p.ai = { speed: (ai && ai.speed) || "medium", smarts: (ai && ai.smarts) || "medium" };
+      p.botted = true;                       // this game won't go into their player history
+      if (!p.origName) p.origName = p.name;
+      p.name = "🤖 " + p.origName;
+      if (s.missed) delete s.missed[pid];
+      log(s, now, "A bot (" + AI_SPEED_LABEL[p.ai.speed] + ", " + AI_SMARTS_LABEL[p.ai.smarts] + ") took over for " + p.origName + ". They can tap \"That's me\" to come back.");
+      return s;
+    }
+    return bootPlayer(s, pid, now);
+  }
+  // Take a player out of the game: their cards go back into the draw pile, seats after them shift down
+  function bootPlayer(s, pid, now) {
+    const i = seatOf(s, pid); if (i < 0) return s;
+    const name = nameOf(s, pid);
+    s.deck = shuffle(s.deck.concat(s.hands[pid] || []));
+    delete s.hands[pid]; delete s.scores[pid]; delete s.down[pid]; delete s.takes[pid];
+    if (s.missed) delete s.missed[pid]; if (s.handoffs) delete s.handoffs[pid]; if (s.stats) delete s.stats[pid];
+    s.takeCalls = (s.takeCalls || []).filter(x => x !== pid);
+    const wasTurn = s.turn && s.turn.seat === i;
+    s.players.splice(i, 1);
+    // if it was their turn, the next player starts a fresh turn
+    if (wasTurn) Object.assign(s.turn, { stage: "draw", picked: null, drawn: null, started: now, deadline: now + turnLength(s) * 1000, statsDone: false });
+    if (s.turn) { if (s.turn.seat > i) s.turn.seat--; if (s.turn.seat >= s.players.length) s.turn.seat = 0; if (s.turn.discarder === pid) s.turn.discarder = null; }
+    if (s.dealer > i) s.dealer--; if (s.dealer >= s.players.length) s.dealer = 0;
+    log(s, now, "The table voted " + name + " out. Their cards went back into the draw pile.");
+    if (s.players.length < MIN_PLAYERS) { const t = backToLobby(s, now); log(t, now, "Not enough players left, so the game ended."); return t; }
+    return s;
+  }
+
   /* ---------- Turn timer runs out ----------
      Decision: if you haven't drawn, you draw from the face-down pile (so any TAKE call goes through),
      then you discard the card you just drew (or, on the dealer's opening, your highest-scoring
@@ -723,10 +1010,11 @@ const Engine = (() => {
       const pool = options.length ? options : hand.filter(id => id !== s.turn.picked);
       pick = (pool.length ? pool : hand).slice().sort((a, b) => points(b) - points(a))[0];
     }
-    const skipped = (s.idle || 0) + 1;
+    const skipped = (s.idle || 0) + 1, missed = (s.missed || {})[pid] || 0;
     discard(s, pid, pick, now);
     if (s.phase !== "playing") return s;             // that discard ended the round
     s.idle = skipped;
+    s.missed = s.missed || {}; s.missed[pid] = missed; noteMiss(s, pid, now);
     if (skipped >= idleLimit(s)) pauseGame(s, now);
     return s;
   }
@@ -736,7 +1024,7 @@ const Engine = (() => {
      playing, so the game pauses. Any player can then: keep playing, restart the round, restart the
      whole game, or go back to the lobby (main menu). `s.idle` counts timed-out turns in a row; any
      real move resets it, test bots' moves don't count either way. */
-  function idleLimit(s) { const people = s.players.filter(p => !isBot(s, p.pid)).length; return people ? people : Infinity; }
+  function idleLimit(s) { const people = s.players.filter(p => !isBot(s, p.pid) && !p.ai).length; return people ? people : Infinity; }
   function pauseGame(s, now) {
     s.phase = "paused"; s.pausedAt = now; s.takeCalls = []; s.timerVote = null;
     log(s, now, "Everyone's turn timed out, so the game is paused.");
@@ -823,7 +1111,7 @@ const Engine = (() => {
     return { id: s.gameId, dev: !!s.devUsed, at: s.gameOverAt || now, rounds: (s.scores[s.players[0].pid] || []).length,
       players: places(s).map(r => {
         const p = s.players[seatOf(s, r.pid)], st = statsFor(s, r.pid);
-        return { name: p.origName || p.name, shownAs: p.name, bot: !!p.bot, place: r.place, total: r.total, scores: (s.scores[r.pid] || []).slice(),
+        return { name: p.origName || p.name, shownAs: p.name, bot: !!(p.bot || p.ai || p.botted), place: r.place, total: r.total, scores: (s.scores[r.pid] || []).slice(),
           turns: st.turns, avgTurnSec: st.turns ? Math.round(st.turnMs / st.turns / 100) / 10 : null,
           timeouts: st.timeouts, discardsTaken: st.discardsTaken, jokers: st.jokers };
       }) };
@@ -923,7 +1211,10 @@ const Engine = (() => {
   // Rejoining your own seat from a different phone
   function claimSeat(s, pid, device) {
     const i = seatOf(s, pid); if (i < 0) fail("That seat is gone.");
-    s.players[i].device = device;
+    const p = s.players[i];
+    p.device = device;
+    if (p.ai && p.botted) { delete p.ai; p.name = p.origName || p.name.replace(/^🤖 /, ""); if (p.name === p.origName) delete p.origName; }   // back from the bot
+    if (s.missed) delete s.missed[pid];
     return s;
   }
   function backToLobby(s, now) {
@@ -941,7 +1232,7 @@ const Engine = (() => {
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
     turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
-    isBot, botMove, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
+    isBot, botMove, addBot, voteSeat, settleSeatVote, seatVoteCount, seatVotesNeeded, seatVoters, AI_SMARTS_LABEL, AI_SPEED_LABEL, SEAT_VOTE_SECONDS, aiOf, aiStep, aiTakes, aiDue, findMelds, AI_SPEED_SECONDS, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
 
@@ -1085,6 +1376,8 @@ function normalize(s) {
     if (s.down[p.pid] === undefined) s.down[p.pid] = false; if (s.takes[p.pid] === undefined) s.takes[p.pid] = 0;
   });
   s.ready = s.ready || {}; s.stats = s.stats || {};
+  if (s.seatVote) s.seatVote.votes = s.seatVote.votes || {};
+  s.missed = s.missed || {};
   if (s.timerVote) { s.timerVote.yes = s.timerVote.yes || {}; s.timerVote.no = s.timerVote.no || {}; }
   if (s.turn) for (const k of ["picked", "drawn", "discarder"]) if (s.turn[k] === undefined) s.turn[k] = null;
   return s;
@@ -1290,6 +1583,8 @@ const ui = {
   sort: local.get("sevens.sort2", "number"),  // "number" = by rank (all 7s together); "suit" = by suit, then by number; "custom" = the order you dragged
   order: local.get("sevens.order", {}),       // your dragged card order, per player { pid: [card ids] } (this phone only)
   drag: null,                                 // the card being dragged right now (screen redraws wait until it's dropped)
+  botAi: local.get("sevens.botAi", { speed: "medium", smarts: "medium" }),   // bot level picked on this phone
+  addingBot: false,                     // lobby: the "Add a bot" chooser is open
   condensed: local.get("sevens.condensed", false), // true = hand cards overlap (only the corner shows) to save space
   acesHigh: local.get("sevens.acesHigh", false), // true = aces sort after kings, false = before 2s (works with either sort)
   builder: null,                        // { groups: [{type, cards}] } while building melds to go down
@@ -1359,6 +1654,33 @@ function tick() {
     if (due && !ui.summaryBusy) { ui.summaryBusy = true; act((s, now) => Engine.settleSummary(s, now), { quiet: true }).finally(() => { ui.summaryBusy = false; }); }
   }
   // Timer vote: count down on screen, and close it for everyone once time is up
+  // Missed-turns vote: countdown, and close it when time is up
+  const sv = state && state.seatVote;
+  if (sv) {
+    const el2 = document.getElementById("seatvote-left");
+    if (el2) el2.textContent = fmtTime(Math.max(0, Math.ceil((sv.ends - Date.now()) / 1000)));
+    if (Date.now() > sv.ends + 1000 && !ui.seatVoteBusy) {
+      ui.seatVoteBusy = true;
+      act((s, now) => Engine.settleSeatVote(s, now), { quiet: true }).finally(() => { ui.seatVoteBusy = false; });
+    }
+  }
+  // Computer players: any phone at the table moves them when it's time (the first phone to get there wins)
+  if (state && state.phase === "playing" && state.turn && !ui.aiBusy) {
+    const due = Engine.aiDue(state), lag = myPids.includes(Engine.current(state)) ? 0 : 700 + (myPids.length ? 0 : 800);
+    const isTurn = !!Engine.aiOf(state, Engine.current(state));
+    // dry run on a copy first, so we only touch the shared table when a bot really has something to do
+    let ready = false;
+    if (due && Date.now() >= due + lag && ui.aiSkipSeq !== state.seq + ":" + isTurn) {
+      try { (isTurn ? Engine.aiStep : Engine.aiTakes)(clone(state), Date.now()); ready = true; }
+      catch (e) { if (!/not yet/.test(e.message)) ui.aiSkipSeq = state.seq + ":" + isTurn; }   // nothing to do until the table changes
+    }
+    if (ready) {
+      ui.aiBusy = true;
+      const seq = state.seq;
+      act((s, now) => { if (s.seq !== seq) throw new Error("stale"); return isTurn ? Engine.aiStep(s, now) : Engine.aiTakes(s, now); }, { quiet: true })
+        .finally(() => { ui.aiBusy = false; });
+    }
+  }
   const v = state && state.timerVote;
   if (v) {
     const vl = document.getElementById("vote-left");
@@ -1587,6 +1909,7 @@ function screenLobby() {
     const mine = myPids.includes(p.pid);
     seats.push(h("div", { class: "seat" },
       h("span", { class: "n", text: p.name }),
+      p.ai ? h("span", { class: "muted small", text: Engine.AI_SPEED_LABEL[p.ai.speed] + " · " + Engine.AI_SMARTS_LABEL[p.ai.smarts] }) : null,
       mine ? h("span", { class: "badge me", text: p.pid === me() ? "You" : "This phone" }) : null,
       h("button", { class: "btn ghost", "aria-label": "Remove " + p.name, onclick: () => act((st, now) => Engine.leave(st, p.pid, now)) }, "Remove")));
   }
@@ -1601,6 +1924,15 @@ function screenLobby() {
     h("div", { class: "row" },
       h("button", { class: "btn primary", disabled: busy || s.players.length < MIN_PLAYERS, onclick: () => act((st, now) => Engine.startGame(st, now)) },
         s.players.length < MIN_PLAYERS ? "Waiting for players" : "Deal round 1 (" + s.players.length + " players)")),
+    // Add a computer player to an empty seat
+    s.players.length < MAX_PLAYERS ? (ui.addingBot
+      ? h("div", { class: "builder" },
+          h("b", { text: "🤖 Add a bot" }),
+          botLevelPicker(),
+          h("div", { class: "row" },
+            h("button", { class: "btn primary", disabled: busy, onclick: async () => { if (await act((st, now) => Engine.addBot(st, ui.botAi, now))) { ui.addingBot = false; render(); } } }, "Add bot"),
+            h("button", { class: "btn ghost", onclick: () => { ui.addingBot = false; render(); } }, "Cancel")))
+      : h("button", { class: "btn", onclick: () => { ui.addingBot = true; render(); } }, "🤖 Add a bot")) : null,
     h("button", { class: "btn", onclick: () => { ui.history = true; render(); } }, "📊 Player history"),
     h("button", { class: "btn link", onclick: () => sit(true) }, "Add a test player on this phone (for trying the game alone)"),
     h("p", { class: "muted small", text: "Turn timer: " + Engine.turnLength(s) + " seconds (change it in Settings ⚙︎). When time runs out you automatically draw from the pile and discard that card." }));
@@ -1658,7 +1990,7 @@ function screenGame() {
     s.phase === "playing" ? h("div", { class: "timer", id: "timer", "aria-label": "Time left this turn", text: "" }) : null,
     h("button", { class: "iconbtn", "aria-label": Sound.muted ? "Turn sound on" : "Turn sound off", onclick: () => { Sound.toggle(); render(); } }, Sound.muted ? "🔇" : "🔊"),
     settingsButton(),
-    voteBanner(s)));   // timer vote (if one is open) sits inside the sticky top bar so it's always visible
+    voteBanner(s), seatVoteBanner(s)));   // timer vote (if one is open) sits inside the sticky top bar so it's always visible
 
   // Players strip
   // Players strip: one equal-width tile per player so everyone fits on screen at once.
@@ -2238,6 +2570,32 @@ function voteBanner(s) {
     seated ? h("div", { class: "row" },
       h("button", { class: "btn" + (mine === "yes" ? " primary" : ""), disabled: busy, "aria-pressed": String(mine === "yes"), onclick: () => vote(true) }, "Yes"),
       h("button", { class: "btn" + (mine === "no" ? " take" : ""), disabled: busy, "aria-pressed": String(mine === "no"), onclick: () => vote(false) }, "No")) : null);
+}
+
+// Bot level picker (speed + smarts), used in the lobby and in the missed-turns vote. Remembered on this phone.
+function botLevelPicker() {
+  const seg = (key, labels, aria) => h("div", { class: "seg", role: "group", "aria-label": aria },
+    Object.keys(labels).map(k => h("button", { class: ui.botAi[key] === k ? "on" : "", "aria-pressed": String(ui.botAi[key] === k),
+      onclick: () => { ui.botAi = Object.assign({}, ui.botAi, { [key]: k }); local.set("sevens.botAi", ui.botAi); render(); } }, labels[k])));
+  return h("div", { class: "botpick" },
+    h("div", { class: "row" }, h("span", { class: "muted small", text: "Speed" }), seg("speed", Engine.AI_SPEED_LABEL, "Bot speed")),
+    h("div", { class: "row" }, h("span", { class: "muted small", text: "Smarts" }), seg("smarts", Engine.AI_SMARTS_LABEL, "Bot smarts")));
+}
+// Vote about a player who keeps missing turns: boot them, find a replacement, or let a bot play
+function seatVoteBanner(s) {
+  const v = s.seatVote; if (!v || Date.now() > v.ends) return null;
+  const my = me(), name = Engine.nameOf(s, v.target), need = Engine.seatVotesNeeded(s, v.target);
+  const canVote = Engine.seatVoters(s, v.target).some(p => p.pid === my);
+  const mine = (v.votes || {})[my];
+  const vote = choice => act((st, now) => Engine.voteSeat(st, my, choice, ui.botAi, now));
+  const btn = (choice, label, cls) => h("button", { class: "btn" + (mine === choice ? " primary" : "") + (cls ? " " + cls : ""), disabled: busy, "aria-pressed": String(mine === choice), onclick: () => vote(choice) },
+    label + " (" + Engine.seatVoteCount(s, choice) + ")");
+  return h("div", { class: "vote", role: "status" },
+    h("div", {}, h("b", { text: name }), " missed " + ((s.missed || {})[v.target] || 3) + " turns in a row. " + (need === 1 ? "1 vote decides" : need + " votes decide") + " · ", h("span", { id: "seatvote-left", text: "" }), " left"),
+    v.target === my ? h("div", { class: "small", text: "Everyone else is deciding. Make a move on your turn to show you're back." })
+    : canVote ? h("div", { class: "row" }, btn("boot", "Boot"), btn("replace", "Replace"), btn("bot", "🤖 Bot")) : null,
+    canVote && v.target !== my ? botLevelPicker() : null,
+    canVote && v.target !== my ? h("div", { class: "muted small", text: "Boot = cards back in the pile · Replace = invite someone · Bot = computer plays until they're back" }) : null);
 }
 
 /* ---------- Settings drawer: text size, turn timer, test players, hand-off, end game ---------- */
