@@ -827,8 +827,8 @@ function tick() {
     }
     // tick sound for each of the last 10 seconds of your own turn (once per second, however often this runs)
     if (Engine.current(state) === me() && left > 0 && left <= 10 && ui.lastTickSec !== left) { ui.lastTickSec = left; Sound.play("tick"); }
-    // Max's "time's up" clip on your own phone when your turn runs out (once per turn; skipped if the phone slept through it)
-    if (Engine.current(state) === me() && left === 0 && ui.timesUpFor !== state.turn.deadline) {
+    // Max's "time's up" clip on every phone at the table when anyone's turn runs out (once per turn; skipped if the phone slept through it)
+    if (left === 0 && ui.timesUpFor !== state.turn.deadline) {
       ui.timesUpFor = state.turn.deadline;
       if (Date.now() - state.turn.deadline < 3000) Sound.play("timesUp");
     }
