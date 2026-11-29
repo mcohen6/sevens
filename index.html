@@ -235,6 +235,17 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tablewrap input.pts { width: 54px; min-height: 32px; padding: 4px 6px; font: inherit; font-size: 16px; text-align: right; color: var(--text); background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 6px; }
 .row.rounds > .btn { flex: 0 0 auto; min-width: 36px; }
 .pausebtns { display: flex; flex-direction: column; gap: 8px; }
+/* Table picker */
+.tables { display: flex; flex-direction: column; gap: 6px; }
+.tables h3 { font-size: calc(12px * var(--ts, 1)); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.tgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.tchip { text-align: left; display: flex; flex-direction: column; gap: 2px; min-width: 0; background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 10px; padding: 7px 9px; min-height: 48px; }
+.tchip.on { border-color: var(--brass); box-shadow: 0 0 0 1px var(--brass) inset; }
+.tchip.new { border-style: dashed; border-color: var(--brass); }
+.tchip .tn { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.tchip .badge { margin: 0; background: var(--felt-line); color: var(--text); }
+.tchip .badge.open { background: var(--brass); color: #1b1606; }
+.tchip .tp { font-size: calc(12px * var(--ts, 1)); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cleanrow select { font: inherit; font-size: 16px; min-height: 40px; border-radius: 8px; background: var(--felt-deep); color: var(--text); border: 1px solid var(--felt-line); padding: 6px; }
 /* Press-and-hold to drag cards in your hand */
 .hand .card { -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -1078,36 +1089,55 @@ function normalize(s) {
   if (s.turn) for (const k of ["picked", "drawn", "discarder"]) if (s.turn[k] === undefined) s.turn[k] = null;
   return s;
 }
+// The list of tables lives in tables/<TABLE_ID>-index as { ids: [...] }. Table 1 is always TABLE_ID
+// ("family"); extra tables are "family-t2", "family-t3" ... Player history is one record for all tables.
+function normIndex(v) {
+  const ids = v && v.ids ? Object.values(v.ids).filter(x => typeof x === "string") : [];
+  if (!ids.includes(TABLE_ID)) ids.unshift(TABLE_ID);
+  return { ids };
+}
 async function firebaseBackend() {
   await loadScript("https://www.gstatic.com/firebasejs/" + FIREBASE_SDK_VERSION + "/firebase-app-compat.js");
   await loadScript("https://www.gstatic.com/firebasejs/" + FIREBASE_SDK_VERSION + "/firebase-database-compat.js");
   firebase.initializeApp(FIREBASE_CONFIG);
-  const ref = firebase.database().ref("tables/" + TABLE_ID);
-  const chatRef = firebase.database().ref("tables/" + TABLE_ID + "-chat");   // chat lives beside the game, so it survives new games
-  const histRef = firebase.database().ref("tables/" + TABLE_ID + "-history"); // player history, kept forever
+  const fdb = firebase.database();
+  const histRef = fdb.ref("tables/" + TABLE_ID + "-history"); // player history (every table), kept forever
+  const indexRef = fdb.ref("tables/" + TABLE_ID + "-index");  // which tables exist
+  // Watch a path; returns a function that stops watching
+  const watch = (ref, cb, onError) => { ref.on("value", cb, onError); return () => ref.off("value", cb); };
   return {
-    // Table chat: keep the latest CHAT_KEEP messages
-    chatSubscribe(onMsgs) { chatRef.on("value", snap => { const v = snap.val(); onMsgs(v && v.msgs ? Object.values(v.msgs) : []); }); },
-    async chatSend(msg) { await chatRef.transaction(cur => ({ msgs: ((cur && cur.msgs) ? Object.values(cur.msgs) : []).concat(msg).slice(-CHAT_KEEP) }), undefined, false); },
-    subscribe(onState, onError) { ref.on("value", snap => onState(normalize(snap.val())), err => onError(err.code || "unavailable")); },
-    // Player history (tables/<table>-history): watch it, and change it safely with a transaction
-    historySubscribe(onHist) { histRef.on("value", snap => onHist(History.normalize(snap.val()))); },
+    // Player history: watch it, and change it safely with a transaction
+    historySubscribe(onHist) { return watch(histRef, snap => onHist(History.normalize(snap.val()))); },
     async historyTransact(fn) { await histRef.transaction(cur => fn(History.normalize(cur ? clone(cur) : null)), undefined, false); },
-    // A Firebase transaction re-runs our action if another phone saved first, so moves never collide
-    async transact(fn) {
-      let ruleError = null;
-      const res = await ref.transaction(cur => {
-        ruleError = null;
-        try {
-          const before = normalize(cur ? clone(cur) : null) || Engine.newTable();
-          const after = fn(clone(before), Date.now());
-          after.seq = (before.seq || 0) + 1;
-          return after;
-        } catch (e) { ruleError = e; return; }   // returning nothing cancels the save
-      }, undefined, false);
-      if (ruleError) throw ruleError;
-      if (!res.committed) throw new Error("The table is busy. Try again in a moment.");
-      return normalize(res.snapshot.val());
+    // Table list
+    indexSubscribe(onIdx) { return watch(indexRef, snap => onIdx(normIndex(snap.val()))); },
+    async indexTransact(fn) { const r = await indexRef.transaction(cur => fn(normIndex(cur)), undefined, false); return normIndex(r.snapshot.val()); },
+    // One table: its game record and its chat
+    table(id) {
+      const ref = fdb.ref("tables/" + id);
+      const chatRef = fdb.ref("tables/" + id + "-chat");   // chat lives beside the game, so it survives new games
+      return {
+        // Table chat: keep the latest CHAT_KEEP messages
+        chatSubscribe(onMsgs) { return watch(chatRef, snap => { const v = snap.val(); onMsgs(v && v.msgs ? Object.values(v.msgs) : []); }); },
+        async chatSend(msg) { await chatRef.transaction(cur => ({ msgs: ((cur && cur.msgs) ? Object.values(cur.msgs) : []).concat(msg).slice(-CHAT_KEEP) }), undefined, false); },
+        subscribe(onState, onError) { return watch(ref, snap => onState(normalize(snap.val())), err => onError && onError(err.code || "unavailable")); },
+        // A Firebase transaction re-runs our action if another phone saved first, so moves never collide
+        async transact(fn) {
+          let ruleError = null;
+          const res = await ref.transaction(cur => {
+            ruleError = null;
+            try {
+              const before = normalize(cur ? clone(cur) : null) || Engine.newTable();
+              const after = fn(clone(before), Date.now());
+              after.seq = (before.seq || 0) + 1;
+              return after;
+            } catch (e) { ruleError = e; return; }   // returning nothing cancels the save
+          }, undefined, false);
+          if (ruleError) throw ruleError;
+          if (!res.committed) throw new Error("The table is busy. Try again in a moment.");
+          return normalize(res.snapshot.val());
+        },
+      };
     },
   };
 }
@@ -1117,69 +1147,136 @@ async function claudeBackend() {
   for (let i = 0; i < 30 && !(window.claude && window.claude.use); i++) await sleep(100);
   const db = window.claude && window.claude.use ? await window.claude.use("db") : null;
   if (!db) return null;
-  const gameRef = db.doc("tables/" + TABLE_ID), lockRef = db.doc("locks/" + TABLE_ID), holderId = newPid();
-  const chatRef = db.doc("tables/" + TABLE_ID + "-chat");
+  const holderId = newPid();
+  // Change a record under a short lock so two phones can't overwrite each other
+  async function locked(lockRef, busyMsg, work) {
+    let got = false;
+    for (let i = 0; i < 25 && !got; i++) { got = (await lockRef.acquire({ holder: holderId, ttlMs: 1500 })).acquired; if (!got) await sleep(150 + Math.random() * 150); }
+    if (!got) throw new Error(busyMsg);
+    return work();
+  }
+  const watch = (ref, cb, onError) => { const off = ref.onSnapshot(cb, onError || (() => {})); return typeof off === "function" ? off : () => {}; };
   const histRef = db.doc("tables/" + TABLE_ID + "-history"), histLock = db.doc("locks/" + TABLE_ID + "-history");
+  const indexRef = db.doc("tables/" + TABLE_ID + "-index"), indexLock = db.doc("locks/" + TABLE_ID + "-index");
   return {
-    // Player history: watch it, and change it under a short lock
-    historySubscribe(onHist) { histRef.onSnapshot(snap => onHist(History.normalize(snap.exists ? clone(snap.data()) : null)), () => {}); },
+    // Player history (every table): watch it, and change it under a short lock
+    historySubscribe(onHist) { return watch(histRef, snap => onHist(History.normalize(snap.exists ? clone(snap.data()) : null))); },
     async historyTransact(fn) {
-      let got = false;
-      for (let i = 0; i < 25 && !got; i++) { got = (await histLock.acquire({ holder: holderId, ttlMs: 1500 })).acquired; if (!got) await sleep(150 + Math.random() * 150); }
-      if (!got) throw new Error("History is busy. Try again in a moment.");
-      const snap = await histRef.get();
-      await histRef.set(fn(History.normalize(snap.exists ? clone(snap.data()) : null)));
+      await locked(histLock, "History is busy. Try again in a moment.", async () => {
+        const snap = await histRef.get();
+        await histRef.set(fn(History.normalize(snap.exists ? clone(snap.data()) : null)));
+      });
     },
-    // Table chat: keep the latest CHAT_KEEP messages
-    chatSubscribe(onMsgs) { chatRef.onSnapshot(snap => onMsgs(snap.exists && snap.data().msgs ? snap.data().msgs.slice() : []), () => {}); },
-    async chatSend(msg) {
-      const snap = await chatRef.get();
-      const msgs = (snap.exists && snap.data().msgs ? snap.data().msgs.slice() : []).concat(msg).slice(-CHAT_KEEP);
-      await chatRef.set({ msgs });
+    // Table list
+    indexSubscribe(onIdx) { return watch(indexRef, snap => onIdx(normIndex(snap.exists ? clone(snap.data()) : null))); },
+    async indexTransact(fn) {
+      return locked(indexLock, "The tables are busy. Try again in a moment.", async () => {
+        const snap = await indexRef.get();
+        const next = fn(normIndex(snap.exists ? clone(snap.data()) : null));
+        await indexRef.set(next); return normIndex(next);
+      });
     },
-    subscribe(onState, onError) {
-      gameRef.onSnapshot(snap => onState(snap.exists ? clone(snap.data()) : null), err => onError(err.code || "unavailable"));
-    },
-    async transact(fn) {
-      let got = false;
-      for (let i = 0; i < 25 && !got; i++) {
-        got = (await lockRef.acquire({ holder: holderId, ttlMs: 1500 })).acquired;
-        if (!got) await sleep(150 + Math.random() * 150);
-      }
-      if (!got) throw new Error("The table is busy. Try again in a moment.");
-      const snap = await gameRef.get();
-      const before = snap.exists ? clone(snap.data()) : Engine.newTable();
-      const after = fn(clone(before), Date.now());
-      after.seq = (before.seq || 0) + 1;
-      try { await gameRef.set(after); }
-      catch (e) { if (e && e.code === "invalid_argument") throw new Error("This phone can't save moves. Ask Max to share the game with you as an Editor."); throw e; }
-      return after;
+    // One table: its game record and its chat
+    table(id) {
+      const gameRef = db.doc("tables/" + id), lockRef = db.doc("locks/" + id);
+      const chatRef = db.doc("tables/" + id + "-chat");
+      return {
+        // Table chat: keep the latest CHAT_KEEP messages
+        chatSubscribe(onMsgs) { return watch(chatRef, snap => onMsgs(snap.exists && snap.data().msgs ? snap.data().msgs.slice() : [])); },
+        async chatSend(msg) {
+          const snap = await chatRef.get();
+          const msgs = (snap.exists && snap.data().msgs ? snap.data().msgs.slice() : []).concat(msg).slice(-CHAT_KEEP);
+          await chatRef.set({ msgs });
+        },
+        subscribe(onState, onError) { return watch(gameRef, snap => onState(snap.exists ? clone(snap.data()) : null), err => onError && onError(err.code || "unavailable")); },
+        async transact(fn) {
+          return locked(lockRef, "The table is busy. Try again in a moment.", async () => {
+            const snap = await gameRef.get();
+            const before = snap.exists ? clone(snap.data()) : Engine.newTable();
+            const after = fn(clone(before), Date.now());
+            after.seq = (before.seq || 0) + 1;
+            try { await gameRef.set(after); }
+            catch (e) { if (e && e.code === "invalid_argument") throw new Error("This phone can't save moves. Ask Max to share the game with you as an Editor."); throw e; }
+            return after;
+          });
+        },
+      };
     },
   };
 }
 
-/* ---------- Connect to whichever backend is available, then watch the table live ---------- */
+/* ---------- Connect to whichever backend is available, then watch the tables live ---------- */
+// Several tables can run at once. This phone shows one of them (`currentTable`, remembered between
+// visits) and keeps a light watch on the others (`peeks`) so the lobby can list who's at each one.
+let tableApi = null;                         // the current table's game + chat (see backend.table)
+let currentTable = local.get("sevens.table", TABLE_ID);
+let tableIds = [TABLE_ID];                   // every table, in order (Table 1, Table 2 ...)
+const peeks = {};                            // { tableId: latest state } for every table
+const peekOff = {};                          // { tableId: stop watching }
+let tableWatch = { off: [], token: 0 };      // the current table's subscriptions
+let slowTimer = null;
+
 async function connect() {
   try { backend = FIREBASE_CONFIG ? await firebaseBackend() : await claudeBackend(); }
   catch (e) { backend = null; }
   if (!backend) { dbProblem = FIREBASE_CONFIG ? "offline" : "nodb"; render(); return; }
-  const slowTimer = setTimeout(() => { if (!loaded) { slow = true; render(); } }, 10000);
-  backend.chatSubscribe(msgs => {
-    const prevLast = chat.length ? chat[chat.length - 1].t : 0;
-    if (chatLoaded && msgs.some(m => m.t > prevLast && !myPids.includes(m.pid))) Sound.play("chat");
-    chat = msgs; chatLoaded = true; render();
-  });
   backend.historySubscribe(h => { history = h; if (ui.history) render(); });
-  backend.subscribe(s => { clearTimeout(slowTimer); slow = false; loaded = true; state = s; onStateChange(); },
-    code => { clearTimeout(slowTimer); dbProblem = code; render(); });
+  backend.indexSubscribe(idx => {
+    tableIds = idx.ids;
+    tableIds.forEach(id => { if (!peekOff[id]) peekOff[id] = backend.table(id).subscribe(s => { peeks[id] = s; if (id !== currentTable) render(); }); });
+    if (!tableIds.includes(currentTable)) openTable(TABLE_ID); else render();
+  });
+  openTable(currentTable);   // if that table is gone, the index watcher above switches to Table 1
   setInterval(tick, 1000);
 }
 
+// Show a different table on this phone: stop watching the old one, watch the new one's game and chat
+function openTable(id) {
+  tableWatch.off.forEach(f => { try { f(); } catch (e) {} });
+  const token = ++tableWatch.token;           // callbacks from an older table are ignored
+  currentTable = id; local.set("sevens.table", id);
+  tableApi = backend.table(id);
+  state = null; loaded = false; slow = false; chat = []; chatLoaded = false; soundPrev = null;
+  ui.watching = false; ui.takeover = null; ui.savedGame = null; resetSelection();
+  clearTimeout(slowTimer);
+  slowTimer = setTimeout(() => { if (!loaded && token === tableWatch.token) { slow = true; render(); } }, 10000);
+  tableWatch.off = [
+    tableApi.chatSubscribe(msgs => {
+      if (token !== tableWatch.token) return;
+      const prevLast = chat.length ? chat[chat.length - 1].t : 0;
+      if (chatLoaded && msgs.some(m => m.t > prevLast && !myPids.includes(m.pid))) Sound.play("chat");
+      chat = msgs; chatLoaded = true; render();
+    }),
+    tableApi.subscribe(s => {
+      if (token !== tableWatch.token) return;
+      clearTimeout(slowTimer); slow = false; loaded = true; state = s; peeks[id] = s; onStateChange();
+    }, code => { if (token !== tableWatch.token) return; clearTimeout(slowTimer); dbProblem = code; render(); }),
+  ];
+  render();
+}
+
+// "Start new table": only when every table already has a game going (Max's rule)
+function allTablesBusy() { return tableIds.every(id => { const s = id === currentTable ? state : peeks[id]; return !!s && s.phase !== "lobby"; }); }
+async function startNewTable() {
+  if (!allTablesBusy()) { showToast("A table is still open. Sit down there instead."); return; }
+  const seen = tableIds.length;
+  try {
+    const idx = await backend.indexTransact(cur => {
+      if (cur.ids.length !== seen) return cur;          // someone else just made one: use theirs
+      let n = cur.ids.length + 1; while (cur.ids.includes(TABLE_ID + "-t" + n)) n++;
+      return { ids: cur.ids.concat(TABLE_ID + "-t" + n) };
+    });
+    tableIds = idx.ids;
+    openTable(idx.ids[idx.ids.length - 1]);
+  } catch (e) { showToast((e && e.message) || "Couldn't start a new table."); }
+}
+function tableName(id) { return "Table " + (Math.max(0, tableIds.indexOf(id)) + 1); }
+
 // Run one game action against the latest shared state
 async function act(fn, opts = {}) {
-  if (busy || !backend) return false;
+  if (busy || !tableApi) return false;
   busy = true; render();
-  try { state = await backend.transact(fn); return true; }
+  try { state = await tableApi.transact(fn); peeks[currentTable] = state; return true; }
   catch (e) { if (!opts.quiet) showToast((e && e.message) || "Something went wrong. Try again."); return false; }
   finally { busy = false; render(); }
 }
@@ -1225,6 +1322,7 @@ function onStateChange() {
   if (state && state.phase === "gameOver" && state.gameId && ui.savedGame !== state.gameId && backend) {
     ui.savedGame = state.gameId;
     const rec = Engine.gameRecord(state, Date.now());
+    if (currentTable !== TABLE_ID) rec.id = currentTable + "-" + rec.id;   // game ids stay unique across tables
     backend.historyTransact(h => History.addGame(h, rec)).catch(() => { ui.savedGame = null; });
   }
   playSoundsFor(soundPrev, state);
@@ -1496,6 +1594,7 @@ function screenLobby() {
     h("div", { class: "lobbytop" }, settingsButton()),
     ui.menu ? settingsDrawer(s) : null,
     h("div", {}, h("h1", { text: "Sevens" }), h("p", { class: "tag", text: "Seven rounds, two decks, four jokers. Everyone sits down here, then anyone can deal." })),
+    tablesBar(),
     h("div", { class: "seats" }, seats),
     h("div", { class: "row" }, nameInput,
       h("button", { class: "btn primary", disabled: busy, onclick: () => sit(false) }, seated ? "Change my name" : "Sit down")),
@@ -1507,6 +1606,28 @@ function screenLobby() {
     h("p", { class: "muted small", text: "Turn timer: " + Engine.turnLength(s) + " seconds (change it in Settings ⚙︎). When time runs out you automatically draw from the pile and discard that card." }));
 }
 
+/* ---------- Table picker (several tables at once) ----------
+   A compact grid: one tile per table with its status and who's sitting there; tap to switch.
+   "＋ Start new table" shows only when every table already has a game going. Hidden entirely
+   when there's just one table and it's open, so the usual lobby looks the same as before. */
+function tablesBar() {
+  const canNew = allTablesBusy();
+  if (tableIds.length < 2 && !canNew) return null;
+  const statusOf = s => !s || s.phase === "lobby" ? "Open" : s.phase === "paused" ? "Paused" : s.phase === "gameOver" ? "Game over" : "Round " + s.round + "/7";
+  return h("div", { class: "tables" },
+    h("h3", { text: "Tables" }),
+    h("div", { class: "tgrid" },
+      tableIds.map(id => {
+        const s = id === currentTable ? state : peeks[id];
+        const names = s && s.players && s.players.length ? s.players.map(p => p.name).join(", ") : "Nobody yet";
+        const open = !s || s.phase === "lobby";
+        return h("button", { class: "tchip" + (id === currentTable ? " on" : ""), "aria-pressed": String(id === currentTable), onclick: () => { if (id !== currentTable) openTable(id); } },
+          h("span", { class: "tn" }, h("b", { text: tableName(id) }), h("span", { class: "badge" + (open ? " open" : ""), text: statusOf(s) })),
+          h("span", { class: "tp", text: names }));
+      }),
+      canNew ? h("button", { class: "tchip new", disabled: busy, onclick: startNewTable }, h("b", { text: "＋ Start new table" }), h("span", { class: "tp", text: "Every table is playing" })) : null));
+}
+
 /* ---------- Joining mid-game from a new phone ---------- */
 function screenWhoAreYou() {
   const open = state.players.filter(p => state.handoffs && state.handoffs[p.pid]);
@@ -1516,9 +1637,10 @@ function screenWhoAreYou() {
   };
   return h("div", { class: "lobby" },
     h("h1", { text: "Sevens" }),
+    tablesBar(),
     open.length ? h("div", { class: "seats" }, h("h2", { text: "Someone needs a stand-in" }),
       open.map(p => h("button", { class: "seat", onclick: () => { ui.takeover = p.pid; render(); } }, h("span", { class: "n", text: p.name }), h("span", { class: "badge", text: "Take over" })))) : null,
-    h("h2", { text: "A game is in progress. Which player are you?" }),
+    h("h2", { text: (tableIds.length > 1 ? tableName(currentTable) + ": a" : "A") + " game is in progress. Which player are you?" }),
     h("div", { class: "seats" }, state.players.map(p => h("button", { class: "seat", onclick: () => rejoin(p) }, h("span", { class: "n", text: p.name }), h("span", { class: "muted", text: "That's me" })))),
     h("button", { class: "btn link", onclick: () => { ui.watching = true; render(); } }, "Just watch"));
 }
@@ -1532,7 +1654,7 @@ function screenGame() {
 
   // Top bar: round, goal, clock, menu
   out.push(h("div", { class: "top" },
-    h("div", { class: "round" }, h("h1", { text: "Round " + s.round + " of 7" }), h("div", { class: "goal", text: "Go down with " + Engine.goalText(req) })),
+    h("div", { class: "round" }, h("h1", { text: "Round " + s.round + " of 7" }), h("div", { class: "goal", text: (tableIds.length > 1 ? tableName(currentTable) + " · " : "") + "Go down with " + Engine.goalText(req) })),
     s.phase === "playing" ? h("div", { class: "timer", id: "timer", "aria-label": "Time left this turn", text: "" }) : null,
     h("button", { class: "iconbtn", "aria-label": Sound.muted ? "Turn sound on" : "Turn sound off", onclick: () => { Sound.toggle(); render(); } }, Sound.muted ? "🔇" : "🔊"),
     settingsButton(),
@@ -1883,7 +2005,7 @@ async function sendChat() {
   const pid = me() || "guest";
   const name = (state && Engine.seatOf(state, pid) >= 0) ? Engine.nameOf(state, pid) : (local.get("sevens.name", "") || "Guest");
   chatInput.value = "";
-  try { await backend.chatSend({ pid, name, text, t: Date.now() }); }
+  try { await tableApi.chatSend({ pid, name, text, t: Date.now() }); }
   catch (e) { chatInput.value = text; showToast("Couldn't send that message. Try again."); }
 }
 
@@ -2048,7 +2170,7 @@ function handoffControls(s) {
   const open = s.handoffs && s.handoffs[my];
   const invite = async () => {
     if (await act((st, now) => Engine.inviteHandoff(st, my, now))) {
-      try { await backend.chatSend({ kind: "handoff", seat: my, pid: my, name: Engine.nameOf(state, my), text: "has to step out. Can someone take over my hand?", t: Date.now() }); } catch (e) {}
+      try { await tableApi.chatSend({ kind: "handoff", seat: my, pid: my, name: Engine.nameOf(state, my), text: "has to step out. Can someone take over my hand?", t: Date.now() }); } catch (e) {}
       ui.menu = false; render();
     }
   };
@@ -2132,7 +2254,7 @@ function settingsDrawer(s) {
   // Turn timer (whole table): set in the lobby, vote during a game
   const pick = async secs => {
     if (await act((st, now) => Engine.proposeTimer(st, my, secs, now)) && inGame) {
-      try { await backend.chatSend({ pid: my, name: Engine.nameOf(state, my), text: "wants turns to be " + secs + " seconds. Vote at the top of the table!", t: Date.now() }); } catch (e) {}
+      try { await tableApi.chatSend({ pid: my, name: Engine.nameOf(state, my), text: "wants turns to be " + secs + " seconds. Vote at the top of the table!", t: Date.now() }); } catch (e) {}
       close();
     }
   };
