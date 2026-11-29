@@ -981,7 +981,7 @@ const Engine = (() => {
     if (!ai) fail("not a bot turn");
     const think = aiThinkMs(s, ai), elapsed = now - (s.turn.started || now);
     if (s.turn.stage === "draw") {
-      if (elapsed < think * 0.4) fail("not yet");
+      if (elapsed < aiDrawDelay(s, think)) fail("not yet");
       if (aiWantsDiscard(s, pid, ai) && attempt(s, () => drawDiscard(s, pid, now))) return s;
       drawDeck(s, pid, now); return s;
     }
@@ -1001,6 +1001,15 @@ const Engine = (() => {
     if (s.phase === "playing") s.idle = idle;
     return s;
   }
+  // When a bot draws on its own turn: partway into its think time, but never before the TAKE window
+  // (AI_TAKE_DELAY) is over, so other players and bots get to call TAKE on the discard first
+  function aiDrawDelay(s, think) { return Math.max(think * 0.4, (AI_TAKE_DELAY[1] + 1.5) * 1000); }
+  // When bots may call TAKE this turn (null if no bot can)
+  function aiTakeDue(s) {
+    if (s.phase !== "playing" || !s.turn || s.turn.stage !== "draw") return null;
+    if (!s.players.some(p => p.ai && canTake(s, p.pid))) return null;
+    return s.turn.started + (AI_TAKE_DELAY[0] + (AI_TAKE_DELAY[1] - AI_TAKE_DELAY[0]) * turnRand(s, 5)) * 1000;
+  }
   // Any computer player that wants the top discard calls TAKE, a few seconds into someone else's turn
   function aiTakes(s, now) {
     if (s.phase !== "playing" || !s.turn || s.turn.stage !== "draw") fail("nothing to do");
@@ -1015,7 +1024,7 @@ const Engine = (() => {
   function aiDue(s) {
     if (s.phase !== "playing" || !s.turn) return null;
     const ai = aiOf(s, current(s));
-    if (ai) { const t = aiThinkMs(s, ai); return s.turn.started + (s.turn.stage === "draw" ? t * 0.4 : t); }
+    if (ai) { const t = aiThinkMs(s, ai); return s.turn.started + (s.turn.stage === "draw" ? aiDrawDelay(s, t) : t); }
     if (s.turn.stage === "draw" && s.players.some(p => p.ai && canTake(s, p.pid))) return s.turn.started + (AI_TAKE_DELAY[0] + (AI_TAKE_DELAY[1] - AI_TAKE_DELAY[0]) * turnRand(s, 5)) * 1000;
     return null;
   }
@@ -1390,7 +1399,7 @@ const Engine = (() => {
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
     turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
-    isBot, botMove, addBot, voteSeat, settleSeatVote, seatVoteCount, seatVotesNeeded, seatVoters, AI_SMARTS_LABEL, AI_SPEED_LABEL, SEAT_VOTE_SECONDS, aiOf, aiStep, aiTakes, aiDue, findMelds, AI_SPEED_SECONDS, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, canUndo, undoPlay, canAskEndRound, proposeEndRound, voteEndRound, settleEndVote, endVoteWaiting, settleSummary, places, gameRecord, awards };
+    isBot, botMove, addBot, voteSeat, settleSeatVote, seatVoteCount, seatVotesNeeded, seatVoters, AI_SMARTS_LABEL, AI_SPEED_LABEL, SEAT_VOTE_SECONDS, aiOf, aiStep, aiTakes, aiDue, findMelds, AI_SPEED_SECONDS, aiTakeDue, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, canUndo, undoPlay, canAskEndRound, proposeEndRound, voteEndRound, settleEndVote, endVoteWaiting, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
 
@@ -1838,31 +1847,25 @@ function tick() {
       act((s, now) => Engine.settleSeatVote(s, now), { quiet: true }).finally(() => { ui.seatVoteBusy = false; });
     }
   }
-  // Computer players: any phone at the table moves them when it's time (the first phone to get there wins)
+  // Computer players: any phone at the table moves them when it's time (the first phone to get there wins).
+  // Two kinds of bot work, checked separately: TAKE calls (on anyone's turn, bots' turns included, while
+  // the discard is still up) and the bot's own turn. Each is dry-run on a copy first, so we only touch
+  // the shared table when a bot really has something to do.
   if (state && state.phase === "playing" && state.turn && !ui.aiBusy) {
-    const due = Engine.aiDue(state), lag = myPids.includes(Engine.current(state)) ? 0 : 700 + (myPids.length ? 0 : 800);
+    const now = Date.now(), seq = state.seq;
+    const lag = myPids.includes(Engine.current(state)) ? 0 : 700 + (myPids.length ? 0 : 800);
+    const tryJob = (kind, due, fn) => {
+      if (!due || now < due + lag || ui.aiSkipSeq === seq + ":" + kind) return false;
+      try { fn(clone(state), now); return true; }
+      catch (e) { if (!/not yet/.test(e.message)) ui.aiSkipSeq = seq + ":" + kind; return false; }   // nothing to do until the table changes
+    };
     const isTurn = !!Engine.aiOf(state, Engine.current(state));
-    // dry run on a copy first, so we only touch the shared table when a bot really has something to do
-    let ready = false;
-    if (due && Date.now() >= due + lag && ui.aiSkipSeq !== state.seq + ":" + isTurn) {
-      try { (isTurn ? Engine.aiStep : Engine.aiTakes)(clone(state), Date.now()); ready = true; }
-      catch (e) { if (!/not yet/.test(e.message)) ui.aiSkipSeq = state.seq + ":" + isTurn; }   // nothing to do until the table changes
-    }
-    if (ready) {
+    const kind = tryJob("take", Engine.aiTakeDue(state), Engine.aiTakes) ? "take"
+      : isTurn && tryJob("step", Engine.aiDue(state), Engine.aiStep) ? "step" : null;
+    if (kind) {
       ui.aiBusy = true;
-      const seq = state.seq;
-      act((s, now) => { if (s.seq !== seq) throw new Error("stale"); return isTurn ? Engine.aiStep(s, now) : Engine.aiTakes(s, now); }, { quiet: true })
+      act((s, t) => { if (s.seq !== seq) throw new Error("stale"); return kind === "take" ? Engine.aiTakes(s, t) : Engine.aiStep(s, t); }, { quiet: true })
         .finally(() => { ui.aiBusy = false; });
-    }
-  }
-  // Vote to end a stuck round: countdown, and close it when time is up
-  const ev = state && state.endVote;
-  if (ev) {
-    const el4 = document.getElementById("endvote-left");
-    if (el4) el4.textContent = fmtTime(Math.max(0, Math.ceil((ev.ends - Date.now()) / 1000)));
-    if (Date.now() > ev.ends + 1000 && !ui.endVoteBusy) {
-      ui.endVoteBusy = true;
-      act((s, now) => Engine.settleEndVote(s, now), { quiet: true }).finally(() => { ui.endVoteBusy = false; });
     }
   }
   const v = state && state.timerVote;
