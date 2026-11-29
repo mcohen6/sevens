@@ -18,7 +18,7 @@ img { max-width: 100%; }
 <title>Sevens Card Table</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;800;900&family=Inter:wght@400;500;600;700&display=swap">
 <style>
 /* Layout: one phone-height card table. Players strip on top, the table (melds + piles) in the middle,
    your hand and the action buttons pinned to the bottom like cards held in your lap.
@@ -34,13 +34,19 @@ img { max-width: 100%; }
   --text: #e9efe9;        /* text on felt */
   --muted: #9db8ad;       /* secondary text on felt */
   --danger: #ff8a7a;
-  --font-display: "Bricolage Grotesque", "Avenir Next", system-ui, sans-serif;
+  --font-display: "Playfair Display", Georgia, "Times New Roman", serif;   /* the serif printed on real playing cards */
   --font-body: "Inter", -apple-system, system-ui, sans-serif;
   color-scheme: dark;
 }
 html, body { height: 100%; }
 body {
-  background: var(--felt); color: var(--text); font-family: var(--font-body); font-size: calc(15px * var(--ts, 1));
+  background-color: var(--felt);
+  background-image:
+    radial-gradient(ellipse 120% 70% at 50% 25%, rgba(255,255,255,.07), transparent 60%),   /* lamp light on the table */
+    radial-gradient(ellipse 140% 100% at 50% 50%, transparent 55%, rgba(0,0,0,.35)),        /* darker edges */
+    repeating-linear-gradient(45deg, rgba(255,255,255,.012) 0 2px, transparent 2px 4px);    /* felt weave */
+  background-attachment: fixed;
+  color: var(--text); font-family: var(--font-body); font-size: calc(15px * var(--ts, 1));
   padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px));
   padding-block: 0; -webkit-tap-highlight-color: transparent; overscroll-behavior: none;
 }
@@ -97,13 +103,20 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .piles { display: flex; gap: 14px; align-items: flex-end; justify-content: center; }
 .pile { display: flex; flex-direction: column; align-items: center; gap: 4px; background: none; border: 0; padding: 0; }
 .pile .cap { font-size: calc(12px * var(--ts, 1)); color: var(--muted); }
-.melds { display: flex; flex-direction: column; gap: 8px; }
-.owner { font-size: calc(12px * var(--ts, 1)); color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
-.meldlist { display: flex; flex-wrap: wrap; gap: 6px; }
-.meld { display: flex; align-items: center; border: 1px dashed transparent; border-radius: 10px; padding: 4px 8px 4px 4px; background: rgba(0,0,0,.18); }
-.meld.target { border-color: var(--brass); background: rgba(224,178,74,.14); }
-.meld .mini + .mini { margin-left: -14px; }
-.meld .kind { font-size: calc(10px * var(--ts, 1)); color: var(--muted); margin-left: 6px; text-transform: uppercase; letter-spacing: .06em; }
+/* Melds: one row per player, their name in a narrow column on the left and their melds wrapping beside it.
+   Cards in a meld overlap tightly (only the corner shows), so 3–4 players' melds fit without scrolling. */
+.melds { display: flex; flex-direction: column; gap: 4px; }
+.mrow { display: grid; grid-template-columns: 54px minmax(0, 1fr); gap: 6px; align-items: start; padding: 4px 0; border-top: 1px solid rgba(255,255,255,.06); }
+.mrow:first-child { border-top: 0; }
+.mrow .owner { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding-top: 4px; min-width: 0; }
+.mrow .owner .suit { font-size: calc(15px * var(--ts, 1)); line-height: 1; color: var(--cream); opacity: .85; }
+.mrow .owner .suit.red { color: #ef7d72; }
+.mrow .owner .on { font-weight: 700; font-size: calc(12px * var(--ts, 1)); color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrow.mine .owner .on { color: var(--brass); }
+.meldlist { display: flex; flex-wrap: wrap; gap: 5px; }
+.meld { display: flex; align-items: center; border: 1.5px solid transparent; border-radius: 8px; padding: 3px; background: rgba(0,0,0,.22); }
+.meld.target { border-color: var(--brass); background: rgba(224,178,74,.18); }
+.meld .mini + .mini { margin-left: -17px; }
 .empty-table { text-align: center; color: var(--muted); font-size: calc(14px * var(--ts, 1)); padding: 8px; }
 
 /* ---------- Cards ----------
@@ -124,12 +137,12 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .card.back { background: repeating-linear-gradient(45deg, #7a2a22 0 6px, #8e352c 6px 12px); border-color: var(--cream); border-width: 3px; color: var(--cream); display: flex; align-items: center; justify-content: center; }
 .card.back::before { display: none; }
 .card.back .r { font-size: 14px; }
-.card.mini { width: 34px; height: 48px; border-radius: 5px; }
+.card.mini { width: 31px; height: 44px; border-radius: 5px; }
 .card.mini::before { inset: 1px; border-radius: 4px; }
-.card.mini .ix { top: 2px; left: 1px; width: 15px; } .card.mini .r { font-size: 13px; } .card.mini .s { font-size: 10px; } .card.mini .pip { font-size: 19px; right: 2px; }
+.card.mini .ix { top: 2px; left: 0; width: 14px; } .card.mini .r { font-size: 12px; letter-spacing: -.06em; } .card.mini .s { font-size: 9px; } .card.mini .pip { font-size: 16px; right: 2px; }
 /* On the table, cards in a meld overlap, so a joker shows 🃏 and what it stands for in the left strip that stays visible */
-.card.mini .jk { inset: auto; top: 2px; left: 0; width: 18px; font-size: 15px; }
-.card.mini .as { position: absolute; left: 0; width: 18px; top: 20px; display: flex; flex-direction: column; align-items: center; line-height: 1.05; font-size: 11px; color: var(--ink); font-family: var(--font-display); font-weight: 800; }
+.card.mini .jk { inset: auto; top: 2px; left: 0; width: 14px; font-size: 12px; }
+.card.mini .as { position: absolute; left: 0; width: 14px; top: 17px; display: flex; flex-direction: column; align-items: center; line-height: 1.05; font-size: 10px; color: var(--ink); font-family: var(--font-display); font-weight: 800; }
 .card.sel { transform: translateY(-10px); box-shadow: 0 0 0 3px var(--brass), 0 4px 8px rgba(0,0,0,.4); }
 /* A card you just drew, picked up or TAKE'd: bright sky-blue glow plus a "NEW" tab, until your next discard */
 .card.fresh { box-shadow: 0 0 0 3px #5ec8ff, 0 0 14px 4px rgba(94,200,255,.75); animation: freshPulse 1.6s ease-in-out infinite; }
@@ -165,6 +178,20 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .scores th { font-size: calc(12px * var(--ts, 1)); color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
 .scores td.num, .scores th.num { text-align: right; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 64px); z-index: 30; background: var(--cream); color: var(--ink); padding: 10px 14px; border-radius: 10px; font-weight: 600; max-width: calc(100% - 32px); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+/* Status beside the piles */
+.tablehead { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.tablehead .piles { gap: 8px; }
+/* "Arrange" button in the hand header */
+.handhead .hc { flex: 1; min-width: 0; }
+.chipbtn { border: 1px solid var(--felt-line); background: transparent; color: var(--muted); border-radius: 999px; padding: 4px 12px; min-height: 32px; font-size: calc(13px * var(--ts, 1)); font-weight: 600; }
+.chipbtn.on { color: var(--text); border-color: var(--muted); }
+.handhead .sorts { flex: 1 1 100%; }
+/* Lobby: brand mark and tiles */
+.brand .suits { display: flex; gap: 10px; font-size: calc(22px * var(--ts, 1)); color: var(--cream); margin-bottom: 2px; }
+.brand .suits .red { color: #ef7d72; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; gap: 8px; }
+.tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 72px; padding: 8px 6px; border-radius: 12px; border: 1px solid var(--felt-line); background: var(--felt-deep); font-weight: 600; font-size: calc(13px * var(--ts, 1)); text-align: center; line-height: 1.2; }
+.tile .ti { font-size: calc(22px * var(--ts, 1)); line-height: 1; }
 /* Sort toggles (two segments each) */
 .handhead { flex-wrap: wrap; gap: 6px; align-items: center; }
 .sorts { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -189,6 +216,7 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .chat .msgs { display: flex; flex-direction: column; gap: 2px; font-size: calc(13px * var(--ts, 1)); max-height: 120px; overflow-y: auto; overscroll-behavior: contain; }
 .chat .msgs.open { max-height: 40vh; }
 .chat .msg { overflow-wrap: anywhere; }
+.chat .msgs:empty { display: none; }
 .chat .msg b { color: var(--brass); font-weight: 700; }
 .chat .msg.mine b { color: var(--cream); }
 .chat .none { color: var(--muted); font-size: calc(13px * var(--ts, 1)); }
@@ -233,6 +261,8 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tablewrap td.num, .tablewrap th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tablewrap td:first-child, .tablewrap th:first-child { position: sticky; left: 0; background: var(--felt); }
 .sheet.full { max-height: 92vh; }
+/* Card-frame touch: a thin brass line just inside every sheet's edge, like the border printed on a card */
+.sheet { box-shadow: inset 0 0 0 5px var(--felt), inset 0 0 0 6px rgba(224,178,74,.35), 0 12px 30px rgba(0,0,0,.45); }
 .cleanrow { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--felt-line); }
 .tablewrap input.pts { width: 54px; min-height: 32px; padding: 4px 6px; font: inherit; font-size: 16px; text-align: right; color: var(--text); background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 6px; }
 .row.rounds > .btn { flex: 0 0 auto; min-width: 36px; }
@@ -1672,6 +1702,7 @@ const ui = {
   drag: null,                                 // the card being dragged right now (screen redraws wait until it's dropped)
   botAi: local.get("sevens.botAi", { speed: "medium", smarts: "medium" }),   // bot level picked on this phone
   addingBot: false,                     // lobby: the "Add a bot" chooser is open
+  handMenu: local.get("sevens.handMenu", false),  // true = the sort / aces / spread toggles are showing above your hand
   condensed: local.get("sevens.condensed", false), // true = hand cards overlap (only the corner shows) to save space
   acesHigh: local.get("sevens.acesHigh", false), // true = aces sort after kings, false = before 2s (works with either sort)
   builder: null,                        // { groups: [{type, cards}] } while building melds to go down
@@ -2068,7 +2099,8 @@ function screenLobby() {
   return h("div", { class: "lobby" },
     h("div", { class: "lobbytop" }, settingsButton()),
     ui.menu ? settingsDrawer(s) : null,
-    h("div", {}, h("h1", { text: "Sevens" }), h("p", { class: "tag", text: "Seven rounds, two decks, four jokers. Everyone sits down here, then anyone can deal." })),
+    h("div", { class: "brand" }, h("div", { class: "suits", "aria-hidden": "true" }, h("span", { text: "♠" + TEXT_STYLE }), h("span", { class: "red", text: "♥" + TEXT_STYLE }), h("span", { text: "♣" + TEXT_STYLE }), h("span", { class: "red", text: "♦" + TEXT_STYLE })),
+      h("h1", { text: "Sevens" }), h("p", { class: "tag", text: "Seven rounds, two decks, four jokers. Everyone sits down here, then anyone can deal." })),
     tablesBar(),
     h("div", { class: "seats" }, seats),
     h("div", { class: "row" }, nameInput,
@@ -2084,9 +2116,12 @@ function screenLobby() {
           h("div", { class: "row" },
             h("button", { class: "btn primary", disabled: busy, onclick: async () => { if (await act((st, now) => Engine.addBot(st, ui.botAi, now))) { ui.addingBot = false; render(); } } }, "Add bot"),
             h("button", { class: "btn ghost", onclick: () => { ui.addingBot = false; render(); } }, "Cancel")))
-      : h("button", { class: "btn", onclick: () => { ui.addingBot = true; render(); } }, "🤖 Add a bot")) : null,
-    h("button", { class: "btn", onclick: summonPlayers }, "📣 Summon players"),
-    h("button", { class: "btn", onclick: () => { ui.history = true; render(); } }, "📊 Player history"),
+      : null) : null,
+    // Secondary actions as three small tiles
+    h("div", { class: "tiles" },
+      s.players.length < MAX_PLAYERS && !ui.addingBot ? h("button", { class: "tile", onclick: () => { ui.addingBot = true; render(); } }, h("span", { class: "ti", text: "🤖" }), "Add a bot") : null,
+      h("button", { class: "tile", onclick: summonPlayers }, h("span", { class: "ti", text: "📣" }), "Summon players"),
+      h("button", { class: "tile", onclick: () => { ui.history = true; render(); } }, h("span", { class: "ti", text: "📊" }), "Player history")),
     h("button", { class: "btn link", onclick: () => sit(true) }, "Add a test player on this phone (for trying the game alone)"),
     h("p", { class: "muted small", text: "Turn timer: " + Engine.turnLength(s) + " seconds (change it in Settings ⚙︎). When time runs out you automatically draw from the pile and discard that card." }),
     h("button", { class: "btn link", onclick: () => { ui.rules = true; render(); } }, "📖 How to play"));
@@ -2232,14 +2267,14 @@ function screenGame() {
 
   // Table: status line, piles, melds, recent moves
   const table = h("div", { class: "table" });
-  table.append(statusLine(s, my));
   const top = s.discard[s.discard.length - 1];
   const myDraw = s.phase === "playing" && turnPid === my && s.turn.stage === "draw";
-  table.append(h("div", { class: "piles" },
+  // What's happening (left) beside the draw pile and discard (right), in one row to save space
+  table.append(h("div", { class: "tablehead" }, statusLine(s, my), h("div", { class: "piles" },
     h(myDraw ? "button" : "div", { class: "pile", onclick: myDraw ? () => act((st, now) => Engine.drawDeck(st, my, now)) : null, "aria-label": myDraw ? "Draw from the pile" : null },
       backEl(s.deck.length), h("span", { class: "cap", text: "Draw pile" })),
     h(myDraw && top != null ? "button" : "div", { class: "pile", onclick: myDraw && top != null ? () => act((st, now) => Engine.drawDiscard(st, my, now)) : null, "aria-label": myDraw ? "Take the discard" : null },
-      top != null ? cardEl(top, { size: "big" }) : h("div", { class: "card big", style: "opacity:.25" }), h("span", { class: "cap", text: "Discard (" + s.discard.length + ")" }))));
+      top != null ? cardEl(top, { size: "big" }) : h("div", { class: "card big", style: "opacity:.25" }), h("span", { class: "cap", text: "Discard" })))));
   table.append(meldsView(s, my));
   // Just the latest move here; the full list lives in the Moves tab at the bottom
   const lastMove = s.log[s.log.length - 1];
@@ -2275,18 +2310,22 @@ function statusLine(s, my) {
   return h("div", { class: "status" }, h("b", { text: tn }), st === "opening" ? " is opening the round." : st === "draw" ? " is drawing." : " is playing.");
 }
 
-// Melds on the table, grouped by who laid them. Tap one to target it.
+// Melds on the table: one compact row per player (a suit mark + their name, then their melds).
+// Tap a meld to target it. Rows follow seat order, so a player's row stays in the same place all round.
+const SEAT_SUITS = [["♠", ""], ["♥", "red"], ["♣", ""], ["♦", "red"]];
 function meldsView(s, my) {
   if (!s.melds.length) return h("div", { class: "empty-table", text: "No melds on the table yet." });
   const wrap = h("div", { class: "melds" });
-  s.players.forEach(p => {
+  s.players.forEach((p, i) => {
     const ms = s.melds.filter(m => m.owner === p.pid);
     if (!ms.length) return;
-    wrap.append(h("div", {}, h("div", { class: "owner", text: p.pid === my ? "Your melds" : p.name + "'s melds" }),
+    const [suit, red] = SEAT_SUITS[i % 4];
+    wrap.append(h("div", { class: "mrow" + (p.pid === my ? " mine" : "") },
+      h("div", { class: "owner" }, h("span", { class: "suit " + red, "aria-hidden": "true", text: suit + TEXT_STYLE }), h("span", { class: "on", text: p.pid === my ? "You" : p.name })),
       h("div", { class: "meldlist" }, ms.map(m => h("button", {
-        class: "meld" + (ui.target === m.id ? " target" : ""), "aria-label": (m.type === "set" ? "Set " : "Run ") + m.cards.map(Engine.label).join(" "),
+        class: "meld" + (ui.target === m.id ? " target" : ""), "aria-label": (p.pid === my ? "Your " : p.name + "'s ") + (m.type === "set" ? "set: " : "run: ") + m.cards.map(Engine.label).join(" "),
         onclick: () => onMeldTap(m),
-      }, m.cards.map((id, i) => cardEl(id, { size: "mini", as: Engine.isJoker(id) ? Engine.meldSpotLabel(m, i) : null })), h("span", { class: "kind", text: m.type }))))));
+      }, m.cards.map((id, k) => cardEl(id, { size: "mini", as: Engine.isJoker(id) ? Engine.meldSpotLabel(m, k) : null })))))));
   });
   return wrap;
 }
@@ -2370,9 +2409,11 @@ function dock(s, my) {
     }
   }
 
+  // Hand header: count on the left, a small "Arrange" button on the right that shows/hides the sort toggles
   d.append(h("div", { class: "handhead" },
-    h("span", { text: "Your hand · " + hand.length + " cards" + (sel.length ? " · " + sel.length + " selected" : "") }),
-    h("div", { class: "sorts" },
+    h("span", { class: "hc", text: "Your hand · " + hand.length + " cards" + (sel.length ? " · " + sel.length + " selected" : "") }),
+    h("button", { class: "chipbtn" + (ui.handMenu ? " on" : ""), "aria-expanded": String(!!ui.handMenu), onclick: () => { ui.handMenu = !ui.handMenu; local.set("sevens.handMenu", ui.handMenu); render(); } }, "Arrange " + (ui.handMenu ? "▴" : "▾")),
+    !ui.handMenu ? null : h("div", { class: "sorts" },
       h("div", { class: "seg", role: "group", "aria-label": "Sort your hand" },
         [["number", "By number"], ["suit", "By suit"]].concat(ui.order[my] ? [["custom", "My order"]] : []).map(([k, lbl]) => h("button", { class: ui.sort === k ? "on" : "", "aria-pressed": String(ui.sort === k), onclick: () => { ui.sort = k; local.set("sevens.sort2", k); render(); } }, lbl))),
       h("div", { class: "seg", role: "group", "aria-label": "Where aces go" },
@@ -2557,7 +2598,7 @@ function updateChat() {
   chatList.className = "msgs" + (ui.chatOpen ? " open" : "");
   chatList.replaceChildren(...(shown.length
     ? shown.map(x => ui.chatTab === "chat" ? chatLine(x) : h("div", { class: "msg move" }, ...moveText(x.m)))
-    : [h("div", { class: "none", text: ui.chatTab === "chat" ? "No messages yet." : "No moves yet." })]));
+    : ui.chatTab === "chat" ? [] : [h("div", { class: "none", text: "No moves yet." })]));   // empty chat takes no room (the typing box says what it's for)
   chatMore.hidden = items.length <= 2;
   chatMore.textContent = ui.chatOpen ? "Show less" : "Show more";
   chatList.scrollTop = chatList.scrollHeight;
