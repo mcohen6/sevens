@@ -420,7 +420,7 @@ const Engine = (() => {
   function jokerSlotFor(meld, cardId) {
     if (isJoker(cardId)) return -1;
     const c = card(cardId);
-    if (meld.type === "set") return c.rank === setRank(meld) ? meld.cards.findIndex(isJoker) : -1;
+    if (meld.type === "set") return -1;   // Max's rule (2026-11-29): a joker in a set stays there; only jokers in runs can be swapped
     if (c.suit !== runSuit(meld)) return -1;
     const vs = runValues(cardId);
     return meld.cards.findIndex((id, i) => isJoker(id) && vs.includes(meld.low + i));
@@ -620,7 +620,7 @@ const Engine = (() => {
     const mi = s.melds.findIndex(m => m.id === meldId), ti = s.melds.findIndex(m => m.id === targetId);
     if (mi < 0 || ti < 0) fail("That meld isn't on the table.");
     const slot = jokerSlotFor(s.melds[mi], cardId);
-    if (slot < 0) fail("That card can't replace a joker in that meld.");
+    if (slot < 0) fail(s.melds[mi].type === "set" ? "Jokers in a set can't be swapped out. Only jokers in runs can." : "That card can't replace a joker in that meld.");
     if (!s.hands[pid].includes(cardId)) fail("That card isn't in your hand.");
     const jokerId = s.melds[mi].cards[slot];
     const from = Object.assign({}, s.melds[mi], { cards: s.melds[mi].cards.slice() });
@@ -824,7 +824,7 @@ const Engine = (() => {
     if (isJoker(top)) return true;
     const req = ROUNDS[s.round - 1], sc = keepScore(hand.concat(top), top, req);
     // smart: grab it when it finishes the round's melds, otherwise only when it clearly helps
-    if (ai.smarts === "smart") return (!findMelds(hand, req) && !!findMelds(hand.concat(top), req)) || sc >= 6;
+    if (ai.smarts === "smart") return (!findMelds(hand, req) && !!findMelds(hand.concat(top), req)) || sc >= 5;
     return sc >= 5;
   }
   // Should this bot call TAKE on the top discard (out of turn)?
@@ -832,9 +832,9 @@ const Engine = (() => {
     if (!canTake(s, pid)) return false;
     const top = s.discard[s.discard.length - 1];
     if (ai.smarts === "dumb") return turnRand(s, 3 + seatOf(s, pid)) < 0.08;
-    const smart = ai.smarts === "smart";
-    if (s.hands[pid].length > (smart ? 12 : 14)) return false;   // a smart bot doesn't load up on extra cards
-    return isJoker(top) || keepScore(s.hands[pid].concat(top), top, ROUNDS[s.round - 1]) >= (smart ? 7 : 6);
+    // (tested: holding back on TAKEs made the Smarter bot lose to Medium, so both use the same bar)
+    if (s.hands[pid].length > 14) return false;   // don't load up on extra cards
+    return isJoker(top) || keepScore(s.hands[pid].concat(top), top, ROUNDS[s.round - 1]) >= 6;
   }
   // Which card to throw away
   function aiDiscardPick(s, pid, ai) {
@@ -894,7 +894,11 @@ const Engine = (() => {
       if (s.down[pid]) aiPlayOff(s, pid, ai, now);
       if (s.phase !== "playing") return s;
     }
-    return discard(s, pid, aiDiscardPick(s, pid, ai), now);
+    // a bot's move isn't a person playing, so it doesn't reset the auto-pause count (same as test bots)
+    const idle = s.idle || 0;
+    discard(s, pid, aiDiscardPick(s, pid, ai), now);
+    if (s.phase === "playing") s.idle = idle;
+    return s;
   }
   // Any computer player that wants the top discard calls TAKE, a few seconds into someone else's turn
   function aiTakes(s, now) {
@@ -1025,10 +1029,11 @@ const Engine = (() => {
       const pool = options.length ? options : hand.filter(id => id !== s.turn.picked);
       pick = (pool.length ? pool : hand).slice().sort((a, b) => points(b) - points(a))[0];
     }
-    const skipped = (s.idle || 0) + 1, missed = (s.missed || {})[pid] || 0;
+    const skipped = (s.idle || 0) + 1, missed = (s.missed || {})[pid] || 0, vote = s.seatVote;
     discard(s, pid, pick, now);
     if (s.phase !== "playing") return s;             // that discard ended the round
     s.idle = skipped;
+    if (vote && !s.seatVote) s.seatVote = vote;      // timing out again isn't "being back": keep the vote about them open
     s.missed = s.missed || {}; s.missed[pid] = missed; noteMiss(s, pid, now);
     if (skipped >= idleLimit(s)) pauseGame(s, now);
     return s;
@@ -1082,7 +1087,7 @@ const Engine = (() => {
     });
     s.lastRound = { round: s.round, winner, points: pts };
     s.phase = "roundOver"; s.turn = null; s.takeCalls = [];
-    log(s, now, nameOf(s, winner) + " went out and won round " + s.round + ".");
+    if (winner) log(s, now, nameOf(s, winner) + " went out and won round " + s.round + ".");   // winner null = nobody could go out
     return s;
   }
   function total(s, pid) { return (s.scores[pid] || []).reduce((a, b) => a + b, 0); }
@@ -1369,7 +1374,7 @@ function adoptPid(pid, makeActive = true) { if (!myPids.includes(pid)) myPids.pu
      • claude.ai's shared database (when this page is opened as a Claude artifact)
    ===================================================================== */
 let history = History.blank();   // player history (all finished games), kept up to date live
-let state = null, loaded = false, slow = false, dbProblem = null, busy = false;
+let state = null, loaded = false, slow = false, dbProblem = null, busy = false, bgBusy = false;   // busy = saving a player's tap; bgBusy = saving a bot move / timeout / vote
 let backend = null;   // { subscribe(onState, onError), transact(fn), chatSubscribe(onMsgs), chatSend(msg) }
 let chat = [], chatLoaded = false;   // table chat messages: { pid, name, text, t }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1583,11 +1588,22 @@ function tableName(id) { return "Table " + (Math.max(0, tableIds.indexOf(id)) + 
 
 // Run one game action against the latest shared state
 async function act(fn, opts = {}) {
-  if (busy || !tableApi) return false;
-  busy = true; render();
-  try { state = await tableApi.transact(fn); peeks[currentTable] = state; return true; }
-  catch (e) { if (!opts.quiet) showToast((e && e.message) || "Something went wrong. Try again."); return false; }
-  finally { busy = false; render(); }
+  if (!tableApi) return false;
+  // Two kinds of saves: a player's own tap (`busy`, greys out the buttons) and background saves
+  // from the clock (bot moves, timeouts, votes: `quiet`, tracked in `bgBusy`, buttons stay live).
+  // A tap never gets dropped because a bot happens to be moving: it waits (up to 6 s) for that save.
+  // A background save skips this second if anything else is saving and tries again on the next tick.
+  const quiet = !!opts.quiet;
+  if (busy || (quiet && bgBusy)) return false;
+  if (quiet) bgBusy = true;
+  else { busy = true; render(); for (let i = 0; i < 60 && bgBusy; i++) await sleep(100); }
+  try {
+    const next = await tableApi.transact(fn);
+    if (!state || !next || (next.seq || 0) >= (state.seq || 0)) { state = next; peeks[currentTable] = state; }   // never step back to an older copy
+    return true;
+  }
+  catch (e) { if (!quiet) showToast((e && e.message) || "Something went wrong. Try again."); return false; }
+  finally { if (quiet) bgBusy = false; else busy = false; render(); }
 }
 
 /* =====================================================================
@@ -2053,7 +2069,7 @@ function rulesSheet() {
         p("Set.", "3 or more cards of the same rank, in any suits. With two decks a set can hold exact duplicates (two 7♥ and a 7♠). In rounds with more than one set, the sets can be the same rank."),
         p("Run.", "4 or more cards of the same suit in a row. An ace can be low (A-2-3-4) or high (J-Q-K-A), but a run can't wrap around (Q-K-A-2 is not allowed)."),
         p("Jokers.", "There are 4. A joker is wild: it can stand in for any card in a set or run, and a meld can hold any number of them."),
-        p("Swapping a joker.", "If a joker on the table stands for a card you hold, you can swap your real card in and take the joker. You must play that joker onto a meld the same turn: another meld, or back onto the same one (with A♥ 2♥ 🃏 4♥ down, swap in your 3♥ and put the joker on as the 5♥). You can never keep it, and you can only do this after you've gone down."),
+        p("Swapping a joker.", "Only jokers in a run can be swapped; a joker in a set stays put. If a joker in a run stands for a card you hold, you can swap your real card in and take the joker. You must play that joker onto a meld the same turn: another meld, or back onto the same one (with A♥ 2♥ 🃏 4♥ down, swap in your 3♥ and put the joker on as the 5♥). You can never keep it, and you can only do this after you've gone down."),
         p("Bigger melds are fine.", "Sets and runs can be longer than the minimum, and other players can add to them later.")),
       sec("Dealing and turns",
         list(["Shuffle both decks and the 4 jokers together.", "Deal 11 cards to each player.", "The dealer takes 1 more (12 cards).", "The rest is the face-down draw pile.", "The dealer starts the round by discarding 1 card face up.", "The deal moves one seat left each round."], true),
@@ -2518,7 +2534,7 @@ function scoreSheet(s) {
   const lr = s.lastRound, over = s.phase === "gameOver";
   const win = over ? Engine.winners(s) : [];
   const rows = s.players.map(p => ({ p, last: lr ? lr.points[p.pid] : 0, tot: Engine.total(s, p.pid) })).sort((a, b) => a.tot - b.tot);
-  const title = over ? (win.length > 1 ? "Tie! " : "") + win.map(pid => Engine.nameOf(s, pid)).join(" & ") + (win.length > 1 ? " win" : " wins") : lr ? Engine.nameOf(s, lr.winner) + " went out" : "Round over";
+  const title = over ? (win.length > 1 ? "Tie! " : "") + win.map(pid => Engine.nameOf(s, pid)).join(" & ") + (win.length > 1 ? " win" : " wins") : lr && lr.winner ? Engine.nameOf(s, lr.winner) + " went out" : lr ? "Nobody could go out" : "Round over";
   return h("div", { class: "overlay" }, h("div", { class: "sheet", role: "dialog", "aria-label": "Scores" },
     h("h2", { text: title }),
     h("p", { class: "muted", text: over ? "Final totals after 7 rounds. Lowest score wins." : "Round " + s.round + " of 7 is done. Points are the cards left in each hand." }),
