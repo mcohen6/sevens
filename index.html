@@ -180,6 +180,10 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .vote { background: rgba(224,178,74,.14); border: 1px solid var(--brass); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: calc(14px * var(--ts, 1)); }
 .vote .row .btn { min-height: 38px; padding: 6px 12px; }
 @media (prefers-reduced-motion: no-preference) { .drawer { animation: slidein .18s ease-out; } @keyframes slidein { from { transform: translateX(100%); } } }
+/* Press-and-hold to drag cards in your hand */
+.hand .card { -webkit-user-select: none; -webkit-touch-callout: none; }
+.hand .card.ghost { opacity: .25; }
+.card.floating { position: fixed; z-index: 40; pointer-events: none; transform: scale(1.12) rotate(-3deg); box-shadow: 0 8px 18px rgba(0,0,0,.5), 0 0 0 3px var(--brass); transition: none; }
 @media (prefers-reduced-motion: no-preference) { .card { transition: transform .12s ease; } }
 </style>
 
@@ -834,7 +838,9 @@ async function act(fn, opts = {}) {
    ===================================================================== */
 const ui = {
   selected: [],                         // card ids selected in your hand
-  sort: local.get("sevens.sort2", "number"),  // "number" = by rank (all 7s together); "suit" = by suit, then by number
+  sort: local.get("sevens.sort2", "number"),  // "number" = by rank (all 7s together); "suit" = by suit, then by number; "custom" = the order you dragged
+  order: local.get("sevens.order", {}),       // your dragged card order, per player { pid: [card ids] } (this phone only)
+  drag: null,                                 // the card being dragged right now (screen redraws wait until it's dropped)
   acesHigh: local.get("sevens.acesHigh", false), // true = aces sort after kings, false = before 2s (works with either sort)
   builder: null,                        // { groups: [{type, cards}] } while building melds to go down
   target: null,                         // meld id you tapped
@@ -1052,6 +1058,7 @@ function backEl(count) { return h("div", { class: "card big back", "aria-label":
 
 let nameInput = null; // kept across redraws so typing isn't interrupted
 function render() {
+  if (ui.drag) { ui.drag.pendingRender = true; return; }   // don't pull the hand out from under a finger mid-drag
   const app = document.getElementById("app");
   const scrollY = window.scrollY;
   app.replaceChildren();
@@ -1279,13 +1286,19 @@ function dock(s, my) {
     h("span", { text: "Your hand · " + hand.length + " cards" + (sel.length ? " · " + sel.length + " selected" : "") }),
     h("div", { class: "sorts" },
       h("div", { class: "seg", role: "group", "aria-label": "Sort your hand" },
-        [["number", "By number"], ["suit", "By suit"]].map(([k, lbl]) => h("button", { class: ui.sort === k ? "on" : "", "aria-pressed": String(ui.sort === k), onclick: () => { ui.sort = k; local.set("sevens.sort2", k); render(); } }, lbl))),
+        [["number", "By number"], ["suit", "By suit"]].concat(ui.order[my] ? [["custom", "My order"]] : []).map(([k, lbl]) => h("button", { class: ui.sort === k ? "on" : "", "aria-pressed": String(ui.sort === k), onclick: () => { ui.sort = k; local.set("sevens.sort2", k); render(); } }, lbl))),
       h("div", { class: "seg", role: "group", "aria-label": "Where aces go" },
         [[false, "A low"], [true, "A high"]].map(([k, lbl]) => h("button", { class: ui.acesHigh === k ? "on" : "", "aria-pressed": String(ui.acesHigh === k), onclick: () => { ui.acesHigh = k; local.set("sevens.acesHigh", k); render(); } }, lbl))))));
-  d.append(h("div", { class: "hand" }, shown.map(id => cardEl(id, {
-    selected: sel.includes(id), fresh: id === s.turn.drawn || id === s.turn.picked,
-    onclick: () => { ui.selected = sel.includes(id) ? sel.filter(x => x !== id) : sel.concat(id); render(); },
-  }))));
+  const handEl = h("div", { class: "hand", "aria-label": "Your hand. Press and hold a card to drag it to a new spot." }, shown.map(id => {
+    const el = cardEl(id, {
+      selected: sel.includes(id), fresh: id === s.turn.drawn || id === s.turn.picked,
+      onclick: () => { if (ui.justDragged) return; ui.selected = sel.includes(id) ? sel.filter(x => x !== id) : sel.concat(id); render(); },
+    });
+    el.dataset.id = id;
+    return el;
+  }));
+  enableHandDrag(handEl, my);
+  d.append(handEl);
   if (btns.childNodes.length) d.append(btns);
   return d;
 }
@@ -1293,6 +1306,12 @@ function dock(s, my) {
 // "By suit": ♠ ♥ ♣ ♦ (alternating colors), A to K inside each suit. Jokers always go last.
 // "A low" / "A high" moves aces to before the 2s or after the kings, in either sort.
 function sortHand(ids) {
+  // Your own dragged order: cards you placed keep their spot, new cards go on the end
+  if (ui.sort === "custom") {
+    const saved = (ui.order[me()] || []).filter(id => ids.includes(id));
+    ui.sort = "number"; const fresh = sortHand(ids.filter(id => !saved.includes(id))); ui.sort = "custom";   // new cards: in number order
+    return saved.concat(fresh);
+  }
   const suitOrder = { S: 0, H: 1, C: 2, D: 3 };
   const rv = c => (c.rank === 1 && ui.acesHigh ? 14 : c.rank);
   return ids.sort((a, b) => {
@@ -1300,6 +1319,70 @@ function sortHand(ids) {
     if (A.joker || B.joker) return (A.joker - B.joker) || a - b;
     if (ui.sort === "suit") return (suitOrder[A.suit] - suitOrder[B.suit]) || (rv(A) - rv(B)) || a - b;
     return (rv(A) - rv(B)) || (suitOrder[A.suit] - suitOrder[B.suit]) || a - b;
+  });
+}
+
+/* ---------- Press and hold a card, then drag it to a new spot in your hand ----------
+   A quick tap still selects. Holding still for HOLD_MS picks the card up; moving your finger
+   before that scrolls the page as normal. Dropping saves your order on this phone and switches
+   the hand to "My order" until you tap By number / By suit again. */
+const HOLD_MS = 300;
+function enableHandDrag(handEl, pid) {
+  // Stop the page from scrolling while a card is being dragged (iOS needs a non-passive listener)
+  handEl.addEventListener("touchmove", e => { if (ui.drag) e.preventDefault(); }, { passive: false });
+  handEl.addEventListener("contextmenu", e => e.preventDefault());
+  handEl.addEventListener("pointerdown", e => {
+    const cardNode = e.target.closest(".card");
+    if (!cardNode || ui.drag || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const startX = e.clientX, startY = e.clientY;
+    let timer = null, lastX = startX, lastY = startY;
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); window.removeEventListener("pointercancel", onUp);
+    };
+    // Picking the card up: a floating copy follows the finger, the real card stays as a faded placeholder
+    const pickUp = () => {
+      const r = cardNode.getBoundingClientRect();
+      const float = cardNode.cloneNode(true);
+      float.classList.add("floating"); float.classList.remove("sel");
+      float.style.left = r.left + "px"; float.style.top = r.top + "px";
+      document.body.append(float);
+      cardNode.classList.add("ghost");
+      ui.drag = { node: cardNode, float, dx: startX - r.left, dy: startY - r.top, pendingRender: false };
+      if (navigator.vibrate) navigator.vibrate(15);
+    };
+    // While dragging: move the copy, and slide the placeholder to the spot under the finger
+    const onMove = ev => {
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (!ui.drag) {
+        if (Math.hypot(lastX - startX, lastY - startY) > 8) cleanup();   // finger moved first: it's a scroll, not a hold
+        return;
+      }
+      ev.preventDefault();
+      const dg = ui.drag;
+      dg.float.style.left = (lastX - dg.dx) + "px"; dg.float.style.top = (lastY - dg.dy) + "px";
+      const over = document.elementFromPoint(lastX, lastY);
+      const other = over && over.closest(".hand .card");
+      if (other && other !== dg.node && other.parentNode === handEl) {
+        const r = other.getBoundingClientRect();
+        handEl.insertBefore(dg.node, lastX < r.left + r.width / 2 ? other : other.nextSibling);
+      }
+    };
+    // Dropping: save the new order and redraw
+    const onUp = () => {
+      cleanup();
+      const dg = ui.drag; if (!dg) return;
+      dg.float.remove(); dg.node.classList.remove("ghost");
+      ui.drag = null;
+      ui.order[pid] = [...handEl.querySelectorAll(".card")].map(n => Number(n.dataset.id));
+      local.set("sevens.order", ui.order);
+      ui.sort = "custom"; local.set("sevens.sort2", "custom");
+      ui.justDragged = true; setTimeout(() => { ui.justDragged = false; }, 50);   // the drop isn't also a tap
+      render();
+    };
+    timer = setTimeout(pickUp, HOLD_MS);
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp); window.addEventListener("pointercancel", onUp);
   });
 }
 
