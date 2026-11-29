@@ -811,10 +811,10 @@ const Engine = (() => {
   // Should this bot take the top discard on its turn?
   function aiWantsDiscard(s, pid, ai) {
     const top = s.discard[s.discard.length - 1]; if (top == null) return false;
+    const hand = s.hands[pid];
+    if (s.down[pid]) return !isJoker(top) && s.melds.some(m => !!tryAddToMeld(m, [top]));   // after going down, only if it plays straight away
     if (ai.smarts === "dumb") return turnRand(s, 2) < 0.3;
     if (isJoker(top)) return true;
-    const hand = s.hands[pid];
-    if (s.down[pid]) return s.melds.some(m => !!tryAddToMeld(m, [top]));   // after going down, only if it plays straight away
     const req = ROUNDS[s.round - 1], sc = keepScore(hand.concat(top), top, req);
     // smart: grab it when it finishes the round's melds, otherwise only when it clearly helps
     if (ai.smarts === "smart") return (!findMelds(hand, req) && !!findMelds(hand.concat(top), req)) || sc >= 6;
@@ -844,13 +844,15 @@ const Engine = (() => {
     return ranked[0];
   }
   // After going down: play cards onto melds (and, if smart, swap out jokers and use them)
+  // (A Dumber bot plays just one card a turn, but it must play: otherwise, once down, drawing one and
+  // discarding one each turn means it could never go out.)
   function aiPlayOff(s, pid, ai, now) {
-    if (ai.smarts === "dumb") return;
-    for (let guard = 0; guard < 30 && s.phase === "playing" && s.hands[pid].length; guard++) {
+    const most = ai.smarts === "dumb" ? 1 : 30;
+    for (let guard = 0; guard < most && s.phase === "playing" && s.hands[pid].length; guard++) {
       const hand = s.hands[pid];
       let done = false;
-      // real cards first; a joker only when it lets you get rid of your last cards
-      const order = hand.filter(id => !isJoker(id)).concat(hand.length <= 2 ? hand.filter(isJoker) : []);
+      // real cards first, then jokers (once you're down a joker is just 50 points waiting to be counted against you)
+      const order = hand.filter(id => !isJoker(id)).concat(hand.filter(isJoker));
       for (const id of order) {
         for (const m of s.melds) if (tryAddToMeld(m, [id]) && attempt(s, () => addToMeld(s, pid, m.id, [id], now))) { done = true; break; }
         if (done) break;
