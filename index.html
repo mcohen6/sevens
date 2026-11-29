@@ -563,23 +563,26 @@ const Engine = (() => {
     return checkOut(s, pid, now);
   }
   // Swap a real card for a joker, then the joker must go straight onto another meld
-  function swapJoker(s, pid, meldId, cardId, targetId, now) {
+  // Max's rule (2026-11-29): the joker may go back onto the SAME meld too (e.g. swap your 3♥ for the
+  // joker in A♥ 2♥ 🃏 4♥, then put the joker on the end as the 5♥). It still can never stay in your hand.
+  // `end` ("high"/"low") picks which end of a run the joker goes on when both would work.
+  function swapJoker(s, pid, meldId, cardId, targetId, now, end) {
     requireTurn(s, pid, ["play"]);
     if (!s.down[pid]) fail("Go down before you swap a joker.");
-    if (meldId === targetId) fail("The joker has to go onto a different meld.");
     const mi = s.melds.findIndex(m => m.id === meldId), ti = s.melds.findIndex(m => m.id === targetId);
     if (mi < 0 || ti < 0) fail("That meld isn't on the table.");
     const slot = jokerSlotFor(s.melds[mi], cardId);
     if (slot < 0) fail("That card can't replace a joker in that meld.");
     if (!s.hands[pid].includes(cardId)) fail("That card isn't in your hand.");
     const jokerId = s.melds[mi].cards[slot];
-    const target = tryAddToMeld(s.melds[ti], [jokerId]);
-    if (!target) fail("The joker doesn't fit on that meld.");
-    removeFromHand(s, pid, [cardId]);
     const from = Object.assign({}, s.melds[mi], { cards: s.melds[mi].cards.slice() });
     from.cards[slot] = cardId;
-    s.melds[mi] = from; s.melds[ti] = target;
-    log(s, now, nameOf(s, pid) + " swapped the " + label(cardId) + " for a joker and moved it to another meld.");
+    const same = mi === ti;
+    const target = tryAddToMeld(same ? from : s.melds[ti], [jokerId], end);
+    if (!target) fail(same ? "The joker doesn't fit back on that meld." : "The joker doesn't fit on that meld.");
+    removeFromHand(s, pid, [cardId]);
+    if (same) s.melds[mi] = target; else { s.melds[mi] = from; s.melds[ti] = target; }
+    log(s, now, nameOf(s, pid) + " swapped the " + label(cardId) + " for a joker and " + (same ? "put it back on the same meld." : "moved it to another meld."));
     return checkOut(s, pid, now);
   }
 
@@ -1099,7 +1102,7 @@ const TEXT_SCALE = { small: 0.88, medium: 1, large: 1.18 };
 function applyTextSize() { document.documentElement.style.setProperty("--ts", String(TEXT_SCALE[ui.textSize] || 1)); }
 applyTextSize();
 function showToast(msg) { ui.toast = msg; clearTimeout(ui.toastTimer); ui.toastTimer = setTimeout(() => { ui.toast = null; render(); }, 3500); render(); }
-function resetSelection() { ui.selected = []; ui.builder = null; ui.target = null; ui.swap = null; }
+function resetSelection() { ui.selected = []; ui.builder = null; ui.target = null; ui.swap = null; ui.swapEnd = null; }
 const me = () => activePid;
 const mySeats = () => (state ? state.players.filter(p => myPids.includes(p.pid)) : []);
 
@@ -1483,7 +1486,8 @@ function statusLine(s, my) {
   if (mine) {
     if (st === "opening") return h("div", { class: "status" }, h("b", { text: "Your deal." }), " Start the round by discarding one card.");
     if (st === "draw") return h("div", { class: "status" }, h("b", { text: "Your turn." }), " Draw from the pile or take the discard.");
-    if (ui.swap) return h("div", { class: "status" }, h("b", { text: "Now tap the meld" }), " where the joker should go.");
+    if (ui.swapEnd) return h("div", { class: "status" }, h("b", { text: "Which end?" }), " Pick where the joker goes on that run.");
+    if (ui.swap) return h("div", { class: "status" }, h("b", { text: "Now tap the meld" }), " where the joker should go. It can go back on the same one.");
     return h("div", { class: "status" }, h("b", { text: "Your turn." }), s.down[my] ? " Play onto any meld, then discard." : " Go down if you can, then discard one card.");
   }
   return h("div", { class: "status" }, h("b", { text: tn }), st === "opening" ? " is opening the round." : st === "draw" ? " is drawing." : " is playing.");
@@ -1504,12 +1508,25 @@ function meldsView(s, my) {
   });
   return wrap;
 }
+// Make the joker swap (end = "high"/"low" for a run, or left out to let the game pick)
+function doSwap(meldId, cardId, targetId, end) {
+  const my = me(); ui.swapEnd = null;
+  act((st, now) => Engine.swapJoker(st, my, meldId, cardId, targetId, now, end)).then(ok => { if (ok) ui.selected = []; render(); });
+}
 function onMeldTap(m) {
   const s = state, my = me();
   if (ui.swap) {
     const { meldId, cardId } = ui.swap; ui.swap = null; ui.target = null;
-    if (m.id === meldId) { showToast("Pick a different meld for the joker."); return; }
-    act((st, now) => Engine.swapJoker(st, my, meldId, cardId, m.id, now)).then(ok => { if (ok) ui.selected = []; render(); });
+    // Work out where the joker could land (same meld allowed); if a run could take it at either end, ask which
+    const src = s.melds.find(x => x.id === meldId), slot = src ? Engine.jokerSlotFor(src, cardId) : -1;
+    if (src && slot >= 0) {
+      const jokerId = src.cards[slot];
+      const base = m.id === meldId ? Object.assign({}, src, { cards: src.cards.map((id, i) => i === slot ? cardId : id) }) : m;
+      const hi = base.type === "run" ? Engine.tryAddToMeld(base, [jokerId], "high") : null;
+      const lo = hi ? Engine.tryAddToMeld(base, [jokerId], "low") : null;
+      if (hi && lo && hi.low !== lo.low) { ui.swapEnd = { meldId, cardId, targetId: m.id, hi, lo }; render(); return; }
+    }
+    doSwap(meldId, cardId, m.id);
     return;
   }
   ui.target = ui.target === m.id ? null : m.id;
@@ -1554,6 +1571,14 @@ function dock(s, my) {
     btns.append(h("button", { class: "btn " + (sel.length === 1 ? "primary" : ""), disabled: busy || !discardable, onclick: () => act((st2, now) => Engine.discard(st2, my, sel[0], now)).then(ok => { if (ok) resetSelection(); render(); }) },
       sel.length === 1 && sel[0] === s.turn.picked && hand.length > 1 ? "Can't discard the card you picked up" : sel.length === 1 ? "Discard " + Engine.label(sel[0]) : "Select 1 card to discard"));
     if (ui.swap) btns.append(h("button", { class: "btn ghost", onclick: () => { ui.swap = null; render(); } }, "Cancel swap"));
+    // Swapped joker going onto a run that could take it at either end: choose the end
+    if (ui.swapEnd) {
+      const se = ui.swapEnd, endLabel = m => Engine.rankLabel(m.low) + "–" + Engine.rankLabel(m.low + m.cards.length - 1);
+      btns.replaceChildren(
+        h("button", { class: "btn primary", disabled: busy, onclick: () => doSwap(se.meldId, se.cardId, se.targetId, "high") }, "Joker on high end (" + endLabel(se.hi) + ")"),
+        h("button", { class: "btn primary", disabled: busy, onclick: () => doSwap(se.meldId, se.cardId, se.targetId, "low") }, "Joker on low end (" + endLabel(se.lo) + ")"),
+        h("button", { class: "btn ghost", onclick: () => { ui.swapEnd = null; render(); } }, "Cancel swap"));
+    }
   } else if (!mine) {
     if (Engine.canTake(s, my)) {
       const top = s.discard[s.discard.length - 1];
