@@ -45,6 +45,9 @@ body {
   padding-block: 0; -webkit-tap-highlight-color: transparent; overscroll-behavior: none;
 }
 button { font: inherit; color: inherit; cursor: pointer; }
+/* Nothing on screen highlights as text when pressed (shaky taps, long presses); typing boxes still work normally */
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea, select { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
 #app { max-width: 560px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; }
 h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; }
@@ -103,20 +106,30 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .meld .kind { font-size: calc(10px * var(--ts, 1)); color: var(--muted); margin-left: 6px; text-transform: uppercase; letter-spacing: .06em; }
 .empty-table { text-align: center; color: var(--muted); font-size: calc(14px * var(--ts, 1)); padding: 8px; }
 
-/* ---------- Cards ---------- */
-.card { position: relative; width: 46px; height: 66px; border-radius: 7px; background: var(--cream); color: var(--ink); border: 1px solid #cfc6ae; box-shadow: 0 1px 2px rgba(0,0,0,.35); display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: var(--font-display); font-weight: 800; user-select: none; padding: 0; }
-.card .r { font-size: 20px; line-height: 1; }
-.card .s { font-size: 20px; line-height: 1; margin-top: 2px; }
+/* ---------- Cards ----------
+   Drawn like a real playing card: number + small suit in the top-left corner, a big suit
+   in the bottom-right, a thin inner frame, and 🃏 on jokers. Nothing on a card can be
+   selected as text, so shaky taps never highlight the numbers. */
+.card { position: relative; width: 46px; height: 66px; border-radius: 7px; background: #fffdf7; color: var(--ink); border: 1px solid #d8cfb8; box-shadow: 0 1px 2px rgba(0,0,0,.35); display: block; font-family: var(--font-display); font-weight: 800; user-select: none; -webkit-user-select: none; padding: 0; overflow: hidden; }
+.card::before { content: ""; position: absolute; inset: 2px; border: 1px solid rgba(0,0,0,.07); border-radius: 5px; pointer-events: none; }
+.card .ix { position: absolute; top: 3px; left: 3px; width: 20px; display: flex; flex-direction: column; align-items: center; line-height: 1; }
+.card .r { font-size: 17px; line-height: 1; letter-spacing: -.04em; }
+.card .s { font-size: 13px; line-height: 1; margin-top: 1px; }
+.card .pip { position: absolute; right: 3px; bottom: 1px; font-size: 27px; line-height: 1; }
 .card.red { color: var(--red); }
-.card.joker { background: linear-gradient(160deg, var(--cream), #f0dca6); }
-.card.joker .r { font-size: 12px; letter-spacing: .04em; }
+.card.joker { background: linear-gradient(160deg, #fffdf7, #f3e6c4); }
+.card .jk { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 36px; line-height: 1; font-family: system-ui, "Apple Color Emoji", sans-serif; }
 .card.big { width: 58px; height: 82px; }
-.card.big .r, .card.big .s { font-size: 24px; }
-.card.back { background: repeating-linear-gradient(45deg, #7a2a22 0 6px, #8e352c 6px 12px); border-color: var(--cream); border-width: 3px; color: var(--cream); }
+.card.big .ix { width: 24px; } .card.big .r { font-size: 21px; } .card.big .s { font-size: 15px; } .card.big .pip { font-size: 34px; } .card.big .jk { font-size: 46px; }
+.card.back { background: repeating-linear-gradient(45deg, #7a2a22 0 6px, #8e352c 6px 12px); border-color: var(--cream); border-width: 3px; color: var(--cream); display: flex; align-items: center; justify-content: center; }
+.card.back::before { display: none; }
 .card.back .r { font-size: 14px; }
 .card.mini { width: 34px; height: 48px; border-radius: 5px; }
-.card.mini .r { font-size: 15px; } .card.mini .s { font-size: 14px; }
-.card.mini .as { position: absolute; bottom: 1px; font-size: 9px; color: var(--muted); font-family: var(--font-body); }
+.card.mini::before { inset: 1px; border-radius: 4px; }
+.card.mini .ix { top: 2px; left: 1px; width: 15px; } .card.mini .r { font-size: 13px; } .card.mini .s { font-size: 10px; } .card.mini .pip { font-size: 19px; right: 2px; }
+/* On the table, cards in a meld overlap, so a joker shows 🃏 and what it stands for in the left strip that stays visible */
+.card.mini .jk { inset: auto; top: 2px; left: 0; width: 18px; font-size: 15px; }
+.card.mini .as { position: absolute; left: 0; width: 18px; top: 20px; display: flex; flex-direction: column; align-items: center; line-height: 1.05; font-size: 11px; color: var(--ink); font-family: var(--font-display); font-weight: 800; }
 .card.sel { transform: translateY(-10px); box-shadow: 0 0 0 3px var(--brass), 0 4px 8px rgba(0,0,0,.4); }
 .card.fresh::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--brass); }
 
@@ -1276,14 +1289,19 @@ function h(tag, props, ...kids) {
 }
 
 // One playing card. opts: size ("big" | "mini"), selected, onclick, as (what a joker stands for), fresh
+// iPhones sometimes draw ♥ ♦ as colorful emoji; this invisible mark asks for the plain card-suit shape
+const TEXT_STYLE = "\uFE0E";
 function cardEl(id, opts = {}) {
   const c = Engine.card(id);
   const cls = ["card", opts.size, c.joker ? "joker" : "", c.suit === "H" || c.suit === "D" ? "red" : "", opts.selected ? "sel" : "", opts.fresh ? "fresh" : ""].filter(Boolean).join(" ");
   const tag = opts.onclick ? "button" : "div";
   const el = h(tag, { class: cls, onclick: opts.onclick, "aria-label": Engine.label(id), "aria-pressed": opts.onclick ? String(!!opts.selected) : null },
-    h("span", { class: "r", text: c.joker ? "JOKER" : Engine.rankLabel(c.rank) }),
-    h("span", { class: "s", text: c.joker ? "★" : Engine.SUIT_SYMBOL[c.suit] }));
-  if (c.joker && opts.as) el.append(h("span", { class: "as", text: "= " + opts.as }));
+    ...(c.joker
+      ? [h("span", { class: "jk", "aria-hidden": "true", text: "🃏" })]
+      : [h("span", { class: "ix", "aria-hidden": "true" }, h("span", { class: "r", text: Engine.rankLabel(c.rank) }), h("span", { class: "s", text: Engine.SUIT_SYMBOL[c.suit] + TEXT_STYLE })),
+         h("span", { class: "pip", "aria-hidden": "true", text: Engine.SUIT_SYMBOL[c.suit] + TEXT_STYLE })]));
+  // A joker in a meld: show the number it's standing in for, under the 🃏
+  if (c.joker && opts.as) el.append(h("span", { class: "as", "aria-hidden": "true", text: opts.as }));
   return el;
 }
 function backEl(count) { return h("div", { class: "card big back", "aria-label": count + " cards in the draw pile" }, h("span", { class: "r", text: String(count) })); }
