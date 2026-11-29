@@ -143,7 +143,9 @@ input[type=text] { font: inherit; font-size: 16px; padding: 11px 12px; border-ra
 .scores th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
 .scores td.num, .scores th.num { text-align: right; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 64px); z-index: 30; background: var(--cream); color: var(--ink); padding: 10px 14px; border-radius: 10px; font-weight: 600; max-width: calc(100% - 32px); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
-/* Sort toggle (two segments) */
+/* Sort toggles (two segments each) */
+.handhead { flex-wrap: wrap; gap: 6px; align-items: center; }
+.sorts { display: flex; gap: 6px; flex-wrap: wrap; }
 .seg { display: inline-flex; border: 1px solid var(--felt-line); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 10px; min-height: 32px; }
 .seg button.on { background: var(--cream); color: var(--ink); }
@@ -726,6 +728,7 @@ async function act(fn, opts = {}) {
 const ui = {
   selected: [],                         // card ids selected in your hand
   sort: local.get("sevens.sort2", "number"),  // "number" = by rank (all 7s together); "suit" = by suit, then by number
+  acesHigh: local.get("sevens.acesHigh", false), // true = aces sort after kings, false = before 2s (works with either sort)
   builder: null,                        // { groups: [{type, cards}] } while building melds to go down
   target: null,                         // meld id you tapped
   swap: null,                           // { meldId, cardId } after choosing "Swap for joker"
@@ -1107,8 +1110,11 @@ function dock(s, my) {
 
   d.append(h("div", { class: "handhead" },
     h("span", { text: "Your hand · " + hand.length + " cards" + (sel.length ? " · " + sel.length + " selected" : "") }),
-    h("div", { class: "seg", role: "group", "aria-label": "Sort your hand" },
-      [["number", "By number"], ["suit", "By suit"]].map(([k, lbl]) => h("button", { class: ui.sort === k ? "on" : "", "aria-pressed": String(ui.sort === k), onclick: () => { ui.sort = k; local.set("sevens.sort2", k); render(); } }, lbl)))));
+    h("div", { class: "sorts" },
+      h("div", { class: "seg", role: "group", "aria-label": "Sort your hand" },
+        [["number", "By number"], ["suit", "By suit"]].map(([k, lbl]) => h("button", { class: ui.sort === k ? "on" : "", "aria-pressed": String(ui.sort === k), onclick: () => { ui.sort = k; local.set("sevens.sort2", k); render(); } }, lbl))),
+      h("div", { class: "seg", role: "group", "aria-label": "Where aces go" },
+        [[false, "A low"], [true, "A high"]].map(([k, lbl]) => h("button", { class: ui.acesHigh === k ? "on" : "", "aria-pressed": String(ui.acesHigh === k), onclick: () => { ui.acesHigh = k; local.set("sevens.acesHigh", k); render(); } }, lbl))))));
   d.append(h("div", { class: "hand" }, shown.map(id => cardEl(id, {
     selected: sel.includes(id), fresh: id === s.turn.drawn || id === s.turn.picked,
     onclick: () => { ui.selected = sel.includes(id) ? sel.filter(x => x !== id) : sel.concat(id); render(); },
@@ -1118,13 +1124,15 @@ function dock(s, my) {
 }
 // Sort the hand. "By number": A, 2, 3 … K with suits in a fixed order inside each number.
 // "By suit": ♠ ♥ ♣ ♦ (alternating colors), A to K inside each suit. Jokers always go last.
+// "A low" / "A high" moves aces to before the 2s or after the kings, in either sort.
 function sortHand(ids) {
   const suitOrder = { S: 0, H: 1, C: 2, D: 3 };
+  const rv = c => (c.rank === 1 && ui.acesHigh ? 14 : c.rank);
   return ids.sort((a, b) => {
     const A = Engine.card(a), B = Engine.card(b);
     if (A.joker || B.joker) return (A.joker - B.joker) || a - b;
-    if (ui.sort === "suit") return (suitOrder[A.suit] - suitOrder[B.suit]) || (A.rank - B.rank) || a - b;
-    return (A.rank - B.rank) || (suitOrder[A.suit] - suitOrder[B.suit]) || a - b;
+    if (ui.sort === "suit") return (suitOrder[A.suit] - suitOrder[B.suit]) || (rv(A) - rv(B)) || a - b;
+    return (rv(A) - rv(B)) || (suitOrder[A.suit] - suitOrder[B.suit]) || a - b;
   });
 }
 
