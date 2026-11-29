@@ -235,6 +235,8 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tablewrap input.pts { width: 54px; min-height: 32px; padding: 4px 6px; font: inherit; font-size: 16px; text-align: right; color: var(--text); background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 6px; }
 .row.rounds > .btn { flex: 0 0 auto; min-width: 36px; }
 .pausebtns { display: flex; flex-direction: column; gap: 8px; }
+.cardtxt { display: inline-block; background: #fffdf7; color: var(--ink); border-radius: 4px; padding: 0 4px; font-family: var(--font-display); font-weight: 800; line-height: 1.35; white-space: nowrap; }
+.cardtxt.red { color: var(--red); }
 .botpick { display: flex; flex-direction: column; gap: 6px; }
 .botpick .row > span { width: 52px; }
 /* Table picker */
@@ -2036,7 +2038,7 @@ function screenGame() {
   table.append(meldsView(s, my));
   // Just the latest move here; the full list lives in the Moves tab at the bottom
   const lastMove = s.log[s.log.length - 1];
-  if (lastMove) table.append(h("div", { class: "log", "aria-live": "polite" }, h("div", { text: "Last move: " + lastMove.m })));
+  if (lastMove) table.append(h("div", { class: "log", "aria-live": "polite" }, h("div", {}, "Last move: ", ...moveText(lastMove.m))));
   out.push(table);
 
   if (seated && s.phase === "playing") out.push(dock(s, my));
@@ -2307,6 +2309,16 @@ function buildChat() {
   new ResizeObserver(() => document.documentElement.style.setProperty("--chat-h", bar.offsetHeight + "px")).observe(bar);
 }
 // One chat line (hand-off invites get a "Take over" button for anyone not already playing)
+// A move's text with each card ("10♥", "K♠", "Joker") shown as a little card-colored chip:
+// red for ♥ ♦, black for ♠ ♣, on the same cream as the real cards so both colors read on the green table
+const CARD_IN_TEXT = /((?:10|[2-9AJQK])[♠♥♦♣]|\bJoker\b)/g;
+function moveText(text) {
+  return String(text).split(CARD_IN_TEXT).filter(Boolean).map(part => {
+    if (!/^((10|[2-9AJQK])[♠♥♦♣]|Joker)$/.test(part)) return part;
+    const red = /[♥♦]/.test(part);
+    return h("span", { class: "cardtxt" + (red ? " red" : ""), text: part === "Joker" ? "🃏 Joker" : part + TEXT_STYLE });
+  });
+}
 function chatLine(m) {
   const line = h("div", { class: "msg" + (myPids.includes(m.pid) ? " mine" : "") + (m.kind === "handoff" ? " invite" : "") }, h("b", { text: (m.name || "Someone") + ": " }), m.text);
   const stillOpen = m.kind === "handoff" && state && state.handoffs && state.handoffs[m.seat];
@@ -2339,7 +2351,7 @@ function updateChat() {
   const shown = ui.chatOpen ? items.slice(-30) : items.slice(-2);
   chatList.className = "msgs" + (ui.chatOpen ? " open" : "");
   chatList.replaceChildren(...(shown.length
-    ? shown.map(x => ui.chatTab === "chat" ? chatLine(x) : h("div", { class: "msg move", text: x.m }))
+    ? shown.map(x => ui.chatTab === "chat" ? chatLine(x) : h("div", { class: "msg move" }, ...moveText(x.m)))
     : [h("div", { class: "none", text: ui.chatTab === "chat" ? "No messages yet." : "No moves yet." })]));
   chatMore.hidden = items.length <= 2;
   chatMore.textContent = ui.chatOpen ? "Show less" : "Show more";
