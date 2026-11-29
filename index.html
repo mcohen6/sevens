@@ -581,6 +581,17 @@ const Engine = (() => {
     return s;
   }
 
+  /* ---------- Extra time (Max's rule, 2026-11-29) ----------
+     Going down:        +30 s on your clock, or back up to 60 s if you had under 10 s left.
+     Playing onto a meld (or swapping a joker) with under 10 s left: back up to 15 s. */
+  const DOWN_BONUS_SECONDS = 30, DOWN_RESET_SECONDS = 60, MELD_RESET_SECONDS = 15, LOW_TIME_SECONDS = 10;
+  function bonusTime(s, now, kind) {
+    if (!s.turn || !s.turn.deadline) return;
+    const left = s.turn.deadline - now;
+    if (kind === "down") s.turn.deadline = left < LOW_TIME_SECONDS * 1000 ? now + DOWN_RESET_SECONDS * 1000 : s.turn.deadline + DOWN_BONUS_SECONDS * 1000;
+    else if (left < LOW_TIME_SECONDS * 1000) s.turn.deadline = now + MELD_RESET_SECONDS * 1000;
+  }
+
   /* ---------- Going down, playing onto melds, swapping jokers ---------- */
   function goDown(s, pid, groups, now) {
     requireTurn(s, pid, ["play"]);
@@ -598,6 +609,7 @@ const Engine = (() => {
     removeFromHand(s, pid, all);
     newMelds.forEach(m => { m.id = s.nextMeldId++; m.owner = pid; s.melds.push(m); });
     s.down[pid] = true;
+    bonusTime(s, now, "down");
     log(s, now, nameOf(s, pid) + " went down.");
     return checkOut(s, pid, now);
   }
@@ -610,6 +622,7 @@ const Engine = (() => {
     if (!next) fail("Those cards don't fit that meld.");
     removeFromHand(s, pid, ids);
     s.melds[mi] = next;
+    bonusTime(s, now, "meld");
     log(s, now, nameOf(s, pid) + " played " + ids.map(label).join(" ") + " onto " + nameOf(s, next.owner) + "'s meld.");
     return checkOut(s, pid, now);
   }
@@ -633,6 +646,7 @@ const Engine = (() => {
     if (!target) fail(same ? "The joker doesn't fit back on that meld." : "The joker doesn't fit on that meld.");
     removeFromHand(s, pid, [cardId]);
     if (same) s.melds[mi] = target; else { s.melds[mi] = from; s.melds[ti] = target; }
+    bonusTime(s, now, "meld");
     log(s, now, nameOf(s, pid) + " swapped the " + label(cardId) + " for a joker and " + (same ? "put it back on the same meld." : "moved it to another meld."));
     return checkOut(s, pid, now);
   }
@@ -1784,8 +1798,8 @@ function tick() {
       act((s, now) => { if (s.seq !== seq) throw new Error("stale"); return Engine.botMove(s, now); }, { quiet: true }).finally(() => { ui.botBusy = false; });
     }
     // Max's warning clip once when your own turn reaches WARNING_SECONDS left (keyed to this turn's deadline so it plays only once)
-    if (Engine.current(state) === me() && left > 10 && left <= WARNING_SECONDS && Engine.turnLength(state) > WARNING_SECONDS && ui.warnedFor !== state.turn.deadline) {
-      ui.warnedFor = state.turn.deadline;
+    if (Engine.current(state) === me() && left > 10 && left <= WARNING_SECONDS && Engine.turnLength(state) > WARNING_SECONDS && ui.warnedFor !== state.turn.started) {   // keyed to the turn, so extra time from going down doesn't replay it
+      ui.warnedFor = state.turn.started;
       if (left >= WARNING_SECONDS - 2) Sound.play("warning");   // skip it if the phone was asleep and missed the moment
     }
     // tick sound for each of the last 10 seconds of your own turn (once per second, however often this runs)
@@ -2137,6 +2151,7 @@ function rulesSheet() {
       sec("Going down and going out",
         p("Going down.", "On your turn, after drawing, lay down all of the round's required melds at once. Leftover cards stay in your hand."),
         p("Playing off melds.", "Once down, add cards to any meld on the table, yours or anyone's, as long as it stays a valid set or run. Only on your own turn."),
+        p("Extra time.", "Going down adds 30 seconds to your clock, or puts it back to 1 minute if you had less than 10 seconds left. Playing onto a meld with less than 10 seconds left puts your clock back to 15 seconds."),
         p("Going out.", "The round ends the moment someone has no cards left: by discarding their last card, or by playing it onto a meld."),
         p("Empty draw pile.", "Shuffle the discards (except the top card) into a new pile.")),
       sec("Scoring and winning",
