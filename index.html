@@ -223,6 +223,8 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tablewrap td:first-child, .tablewrap th:first-child { position: sticky; left: 0; background: var(--felt); }
 .sheet.full { max-height: 92vh; }
 .cleanrow { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--felt-line); }
+.tablewrap input.pts { width: 54px; min-height: 32px; padding: 4px 6px; font: inherit; font-size: 16px; text-align: right; color: var(--text); background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 6px; }
+.row.rounds > .btn { flex: 0 0 auto; min-width: 36px; }
 .cleanrow select { font: inherit; font-size: 16px; min-height: 40px; border-radius: 8px; background: var(--felt-deep); color: var(--text); border: 1px solid var(--felt-line); padding: 6px; }
 /* Press-and-hold to drag cards in your hand */
 .hand .card { -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -463,6 +465,7 @@ const Engine = (() => {
     s.scores = {}; s.players.forEach(p => { s.scores[p.pid] = []; });
     s.round = 1; s.dealer = 0; s.log = [];
     s.stats = {}; s.players.forEach(p => { s.stats[p.pid] = newStats(); });
+    s.devUsed = false;
     s.gameStarted = now;
     log(s, now, "New game started.");
     return deal(s, now);
@@ -631,6 +634,33 @@ const Engine = (() => {
     s.turn.statsDone = true;
   }
 
+  /* ---------- Hidden test tools (Max's request) ----------
+     Only a player whose name starts with "test" sees these in Settings: jump to any round, and change
+     anyone's points for any finished round. A game where they're used is marked `devUsed` and is never
+     saved to player history. */
+  function isTestName(name) { return /^\W*test(\b|\d|$)/i.test(String(name || "")); }
+  function isTestPlayer(s, pid) { const p = s.players[seatOf(s, pid)]; return !!p && isTestName(p.origName || p.name); }
+  function devSkipToRound(s, pid, round, now) {
+    if (!isTestPlayer(s, pid)) fail("Only test players can do that.");
+    if (s.phase !== "playing" && s.phase !== "roundOver") fail("Start a game first.");
+    round = Math.max(1, Math.min(ROUNDS.length, Math.floor(round)));
+    // keep scores for the rounds before it (missing ones count as 0), drop the rest
+    s.players.forEach(p => { const sc = (s.scores[p.pid] || []).slice(0, round - 1); while (sc.length < round - 1) sc.push(0); s.scores[p.pid] = sc; });
+    s.round = round; s.devUsed = true; s.timerVote = null;
+    log(s, now, nameOf(s, pid) + " (test tools) skipped to round " + round + ".");
+    return deal(s, now);
+  }
+  function devSetPoints(s, pid, target, roundIdx, pts, now) {
+    if (!isTestPlayer(s, pid)) fail("Only test players can do that.");
+    if (seatOf(s, target) < 0) fail("That player isn't at the table.");
+    pts = Math.max(0, Math.min(9999, Math.round(Number(pts) || 0)));
+    const sc = (s.scores[target] || []).slice();
+    while (sc.length <= roundIdx) sc.push(0);
+    sc[roundIdx] = pts; s.scores[target] = sc; s.devUsed = true;
+    log(s, now, nameOf(s, pid) + " (test tools) set " + nameOf(s, target) + "'s round " + (roundIdx + 1) + " points to " + pts + ".");
+    return s;
+  }
+
   /* ---------- Test bots (Max's testing helper) ----------
      A player named "test bot" ("Test Bot", "testbot 2" ...) plays by itself: BOT_TURN_SECONDS into
      its turn it draws from the pile or the discard (at random) and discards a random card. It never
@@ -716,7 +746,7 @@ const Engine = (() => {
   }
   // Everything saved to player history for one finished game
   function gameRecord(s, now) {
-    return { id: s.gameId, at: s.gameOverAt || now, rounds: (s.scores[s.players[0].pid] || []).length,
+    return { id: s.gameId, dev: !!s.devUsed, at: s.gameOverAt || now, rounds: (s.scores[s.players[0].pid] || []).length,
       players: places(s).map(r => {
         const p = s.players[seatOf(s, r.pid)], st = statsFor(s, r.pid);
         return { name: p.origName || p.name, shownAs: p.name, bot: !!p.bot, place: r.place, total: r.total, scores: (s.scores[r.pid] || []).slice(),
@@ -837,7 +867,7 @@ const Engine = (() => {
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
     turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
-    isBot, botMove, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
+    isBot, botMove, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
 
@@ -880,7 +910,7 @@ const History = (() => {
   function isTester(p) { return !!p.bot || /^test(\b|\d|$)/i.test(cleanName(p.origName || p.name)); }
   // Add one finished game (does nothing if it's already saved)
   function addGame(h, rec) {
-    if (!rec || !rec.id || h.games[rec.id]) return h;
+    if (!rec || !rec.id || rec.dev || h.games[rec.id]) return h;   // games changed with test tools are never saved
     rec = JSON.parse(JSON.stringify(rec));
     rec.players = (rec.players || []).filter(p => !isTester(p));
     if (rec.players.length < 2) return h;
@@ -1861,7 +1891,7 @@ function gameSummary(s) {
           h("td", { class: "num", text: st.turns ? Math.round(st.turnMs / st.turns / 1000) + "s" : "–" }), h("td", { class: "num", text: String(st.timeouts) }),
           h("td", { class: "num", text: String(st.discardsTaken) }), h("td", { class: "num", text: String(st.jokers) })); })))),
     h("p", { class: "muted small", text: "Picked up = your discards someone else took (drawn or TAKE). " +
-      (s.players.filter(p => !History.isTester(p)).length >= 2 ? "Saved to Player history." : "Test game, so it isn't saved to Player history.") }),
+      (s.players.filter(p => !History.isTester(p)).length >= 2 && !s.devUsed ? "Saved to Player history." : "Test game, so it isn't saved to Player history.") }),
     // Moving on
     open
       ? h("p", { class: "small", text: cnt + " of " + need + " ready. When " + need + " players tap Ready, everyone goes back to the lobby." })
@@ -1962,6 +1992,26 @@ function takeoverSheet(s) {
     h("div", { class: "row" }, h("button", { class: "btn primary", disabled: busy, onclick: go }, "Take over"), h("button", { class: "btn ghost", onclick: () => { ui.takeover = null; render(); } }, "Cancel"))));
 }
 
+/* ---------- Hidden test tools: only shown to a player named "test…" ---------- */
+function testTools(s, my) {
+  const canSkip = s.phase === "playing" || s.phase === "roundOver";
+  const lastRound = s.phase === "playing" ? s.round - 1 : s.round;   // rounds that have points so far
+  const skip = r => act((st, now) => Engine.devSkipToRound(st, my, r, now)).then(ok => { if (ok) { resetSelection(); ui.menu = false; render(); } });
+  const grid = lastRound > 0 ? h("div", { class: "tablewrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, h("th", { text: "Player" }), Array.from({ length: lastRound }, (_, i) => h("th", { class: "num", text: "R" + (i + 1) })))),
+    h("tbody", {}, s.players.map(p => h("tr", {}, h("td", { text: p.name }),
+      Array.from({ length: lastRound }, (_, i) => {
+        const inp = h("input", { type: "number", inputmode: "numeric", min: "0", class: "pts", value: String((s.scores[p.pid] || [])[i] || 0), "aria-label": p.name + " round " + (i + 1) + " points" });
+        inp.addEventListener("change", () => act((st, now) => Engine.devSetPoints(st, my, p.pid, i, inp.value, now), { quiet: false }));
+        return h("td", { class: "num" }, inp);
+      })))))) : h("div", { class: "muted small", text: "Points can be edited once a round has finished." });
+  return h("div", { class: "group" }, h("h3", { text: "🛠 Test tools" }),
+    h("div", { class: "muted small", text: "Only test players see this. Games changed here aren't saved to Player history." }),
+    canSkip ? h("div", { class: "row rounds" }, h("span", { class: "small", text: "Skip to round:" }),
+      Array.from({ length: 7 }, (_, i) => h("button", { class: "btn mini" + (s.round === i + 1 ? " primary" : ""), disabled: busy, onclick: () => skip(i + 1) }, String(i + 1)))) : null,
+    h("div", { class: "small", text: "Points by round (change a number, then tap away):" }), grid);
+}
+
 /* ---------- Settings button (top right) ---------- */
 function settingsButton() {
   return h("button", { class: "iconbtn", "aria-label": "Settings", onclick: () => { ui.menu = true; render(); } }, "⚙︎");
@@ -2022,6 +2072,7 @@ function settingsDrawer(s) {
         h("button", { class: "btn", onclick: () => { Sound.toggle(); render(); } }, Sound.muted ? "🔇 Sound is off. Turn it on" : "🔊 Sound is on. Turn it off"),
         h("div", { class: "muted small", text: "No sound? Check that your iPhone's ring/silent switch isn't on silent." })),
       inGame && seated ? h("div", { class: "group" }, h("h3", { text: "Step out" }), handoffControls(s)) : null,
+      inGame && Engine.isTestPlayer(s, my) ? testTools(s, my) : null,
       inGame ? h("div", { class: "group" }, h("h3", { text: "Game" }),
         ui.confirmEnd
           ? h("div", { class: "row" }, h("span", { text: "End this game for everyone?" }),
