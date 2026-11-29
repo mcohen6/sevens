@@ -121,7 +121,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .card.fresh::after { content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--brass); }
 
 /* ---------- Hand + action dock (pinned to bottom) ---------- */
-.dock { position: sticky; bottom: 0; background: var(--felt-deep); border-top: 1px solid var(--felt-line); margin-left: calc(-1 * max(12px, env(safe-area-inset-left, 0px))); margin-right: calc(-1 * max(12px, env(safe-area-inset-right, 0px))); padding: 8px max(12px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 8px; }
+.dock { position: sticky; bottom: var(--chat-h, 0px); background: var(--felt-deep); border-top: 1px solid var(--felt-line); margin-left: calc(-1 * max(12px, env(safe-area-inset-left, 0px))); margin-right: calc(-1 * max(12px, env(safe-area-inset-right, 0px))); padding: 8px max(12px, env(safe-area-inset-right, 0px)) 10px max(12px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 8px; }
 .handhead { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--muted); }
 .hand { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 10px; }
 .builder { border: 1px solid var(--brass); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
@@ -143,11 +143,29 @@ input[type=text] { font: inherit; font-size: 16px; padding: 11px 12px; border-ra
 .scores th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
 .scores td.num, .scores th.num { text-align: right; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + 64px); z-index: 30; background: var(--cream); color: var(--ink); padding: 10px 14px; border-radius: 10px; font-weight: 600; max-width: calc(100% - 32px); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+/* Sort toggle (two segments) */
+.seg { display: inline-flex; border: 1px solid var(--felt-line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 10px; min-height: 32px; }
+.seg button.on { background: var(--cream); color: var(--ink); }
+/* Table chat */
+#chatbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: var(--felt-deep); border-top: 1px solid var(--felt-line); padding: 6px max(12px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
+#chatbar .chat { max-width: 560px; margin: 0 auto; }
+#app { padding-bottom: var(--chat-h, 0px); }
+.chat { display: flex; flex-direction: column; gap: 4px; }
+.chat .msgs { display: flex; flex-direction: column; gap: 2px; font-size: 13px; max-height: 120px; overflow-y: auto; overscroll-behavior: contain; }
+.chat .msgs.open { max-height: 40vh; }
+.chat .msg { overflow-wrap: anywhere; }
+.chat .msg b { color: var(--brass); font-weight: 700; }
+.chat .msg.mine b { color: var(--cream); }
+.chat .none { color: var(--muted); font-size: 13px; }
+.chat .row input { flex: 1 1 auto; min-height: 40px; padding: 8px 10px; }
+.chat .row .btn { flex: 0 0 auto; min-height: 40px; padding: 8px 14px; }
 .log { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
 @media (prefers-reduced-motion: no-preference) { .card { transition: transform .12s ease; } }
 </style>
 
 <div id="app"></div>
+<div id="chatbar" hidden></div>
 
 <script>
 /* =====================================================================
@@ -171,6 +189,7 @@ const FIREBASE_CONFIG = {
   appId: "1:707644529725:web:818462be8548def14d9e54",
 };
 const FIREBASE_SDK_VERSION = "10.12.2";
+const CHAT_KEEP = 50;            // how many recent chat messages are kept
 
 /* ENGINE-START */
 /* =====================================================================
@@ -255,7 +274,8 @@ const Engine = (() => {
   }
 
   // Add cards to either end of an existing run. Returns the new run or null if they don't fit.
-  function extendRun(meld, ids) {
+  // `end` ("high" or "low") says where a spare joker goes when either end would work
+  function extendRun(meld, ids, end) {
     const suit = runSuit(meld);
     let order = meld.cards.slice(), low = meld.low, high = low + order.length - 1;
     const nat = ids.filter(id => !isJoker(id)), jok = ids.filter(isJoker);
@@ -271,8 +291,10 @@ const Engine = (() => {
       if (jok.length) {
         const needHigh = nat.some(id => runValues(id).some(v => v > high));
         const needLow = nat.some(id => runValues(id).some(v => v < low));
-        if ((needHigh || !needLow) && high < 14) { order.push(jok.shift()); high++; continue; }
+        const wantHigh = needHigh || (!needLow && end !== "low");
+        if (wantHigh && high < 14) { order.push(jok.shift()); high++; continue; }
         if (low > 1) { order.unshift(jok.shift()); low--; continue; }
+        if (high < 14) { order.push(jok.shift()); high++; continue; }
         return null;
       }
       break;
@@ -281,9 +303,9 @@ const Engine = (() => {
     return Object.assign({}, meld, { cards: order, low });
   }
 
-  function tryAddToMeld(meld, ids) {
+  function tryAddToMeld(meld, ids, end) {
     if (meld.type === "set") { const all = meld.cards.concat(ids); return validSet(all) ? Object.assign({}, meld, { cards: all }) : null; }
-    return extendRun(meld, ids);
+    return extendRun(meld, ids, end);
   }
   // Which joker in a meld this real card could replace (-1 if none)
   function jokerSlotFor(meld, cardId) {
@@ -454,12 +476,12 @@ const Engine = (() => {
     log(s, now, nameOf(s, pid) + " went down.");
     return checkOut(s, pid, now);
   }
-  function addToMeld(s, pid, meldId, ids, now) {
+  function addToMeld(s, pid, meldId, ids, now, end) {
     requireTurn(s, pid, ["play"]);
     if (!s.down[pid]) fail("Go down before you play onto melds.");
     const mi = s.melds.findIndex(m => m.id === meldId);
     if (mi < 0) fail("That meld isn't on the table.");
-    const next = tryAddToMeld(s.melds[mi], ids);
+    const next = tryAddToMeld(s.melds[mi], ids, end);
     if (!next) fail("Those cards don't fit that meld.");
     removeFromHand(s, pid, ids);
     s.melds[mi] = next;
@@ -583,7 +605,8 @@ function adoptPid(pid, makeActive = true) { if (!myPids.includes(pid)) myPids.pu
      • claude.ai's shared database (when this page is opened as a Claude artifact)
    ===================================================================== */
 let state = null, loaded = false, slow = false, dbProblem = null, busy = false;
-let backend = null;   // { subscribe(onState, onError), transact(fn) }
+let backend = null;   // { subscribe(onState, onError), transact(fn), chatSubscribe(onMsgs), chatSend(msg) }
+let chat = [], chatLoaded = false;   // table chat messages: { pid, name, text, t }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const clone = o => JSON.parse(JSON.stringify(o));
 
@@ -610,7 +633,11 @@ async function firebaseBackend() {
   await loadScript("https://www.gstatic.com/firebasejs/" + FIREBASE_SDK_VERSION + "/firebase-database-compat.js");
   firebase.initializeApp(FIREBASE_CONFIG);
   const ref = firebase.database().ref("tables/" + TABLE_ID);
+  const chatRef = firebase.database().ref("tables/" + TABLE_ID + "-chat");   // chat lives beside the game, so it survives new games
   return {
+    // Table chat: keep the latest CHAT_KEEP messages
+    chatSubscribe(onMsgs) { chatRef.on("value", snap => { const v = snap.val(); onMsgs(v && v.msgs ? Object.values(v.msgs) : []); }); },
+    async chatSend(msg) { await chatRef.transaction(cur => ({ msgs: ((cur && cur.msgs) ? Object.values(cur.msgs) : []).concat(msg).slice(-CHAT_KEEP) }), undefined, false); },
     subscribe(onState, onError) { ref.on("value", snap => onState(normalize(snap.val())), err => onError(err.code || "unavailable")); },
     // A Firebase transaction re-runs our action if another phone saved first, so moves never collide
     async transact(fn) {
@@ -637,7 +664,15 @@ async function claudeBackend() {
   const db = window.claude && window.claude.use ? await window.claude.use("db") : null;
   if (!db) return null;
   const gameRef = db.doc("tables/" + TABLE_ID), lockRef = db.doc("locks/" + TABLE_ID), holderId = newPid();
+  const chatRef = db.doc("tables/" + TABLE_ID + "-chat");
   return {
+    // Table chat: keep the latest CHAT_KEEP messages
+    chatSubscribe(onMsgs) { chatRef.onSnapshot(snap => onMsgs(snap.exists && snap.data().msgs ? snap.data().msgs.slice() : []), () => {}); },
+    async chatSend(msg) {
+      const snap = await chatRef.get();
+      const msgs = (snap.exists && snap.data().msgs ? snap.data().msgs.slice() : []).concat(msg).slice(-CHAT_KEEP);
+      await chatRef.set({ msgs });
+    },
     subscribe(onState, onError) {
       gameRef.onSnapshot(snap => onState(snap.exists ? clone(snap.data()) : null), err => onError(err.code || "unavailable"));
     },
@@ -665,6 +700,11 @@ async function connect() {
   catch (e) { backend = null; }
   if (!backend) { dbProblem = FIREBASE_CONFIG ? "offline" : "nodb"; render(); return; }
   const slowTimer = setTimeout(() => { if (!loaded) { slow = true; render(); } }, 10000);
+  backend.chatSubscribe(msgs => {
+    const prevLast = chat.length ? chat[chat.length - 1].t : 0;
+    if (chatLoaded && msgs.some(m => m.t > prevLast && !myPids.includes(m.pid))) Sound.play("chat");
+    chat = msgs; chatLoaded = true; render();
+  });
   backend.subscribe(s => { clearTimeout(slowTimer); slow = false; loaded = true; state = s; onStateChange(); },
     code => { clearTimeout(slowTimer); dbProblem = code; render(); });
   setInterval(tick, 1000);
@@ -685,7 +725,7 @@ async function act(fn, opts = {}) {
    ===================================================================== */
 const ui = {
   selected: [],                         // card ids selected in your hand
-  acesHigh: local.get("sevens.acesHigh", false), // hand is always grouped by suit; this puts aces at the top or bottom of each suit
+  sort: local.get("sevens.sort2", "number"),  // "number" = by rank (all 7s together); "suit" = by suit, then by number
   builder: null,                        // { groups: [{type, cards}] } while building melds to go down
   target: null,                         // meld id you tapped
   swap: null,                           // { meldId, cardId } after choosing "Swap for joker"
@@ -774,7 +814,8 @@ const Sound = (() => {
     take: () => { tone(520, 0, 0.12, "square", 0.08); tone(520, 0.15, 0.12, "square", 0.08); tone(780, 0.3, 0.2, "square", 0.08); }, // "TAKE!" call
     goDown: () => { [523, 659, 784].forEach((f, i) => tone(f, i * 0.07, 0.4, "triangle", 0.12)); },       // rising chord
     play: () => tone(988, 0, 0.09, "triangle", 0.1),                                      // click onto a meld
-    tick: () => tone(1200, 0, 0.05, "square", 0.05),                                      // last seconds of your turn
+    tick: () => tone(1200, 0, 0.05, "square", 0.05),
+    chat: () => { tone(1320, 0, 0.07, "sine", 0.09); tone(1760, 0.07, 0.09, "sine", 0.07); },          // new chat message                                      // last seconds of your turn
     roundWin: () => { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.12, 0.35, "triangle", 0.14)); }, // you went out
     roundEnd: () => { tone(440, 0, 0.25, "sine", 0.12, 330); },                             // someone else went out
     gameOver: () => { [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, i * 0.14, 0.4, "triangle", 0.14)); },
@@ -848,6 +889,7 @@ function render() {
   else if (Engine.seatOf(state, me()) < 0 && !ui.watching) app.append(screenWhoAreYou());
   else app.append(...screenGame());
   if (ui.toast) app.append(h("div", { class: "toast", role: "status", text: ui.toast }));
+  updateChat();
   window.scrollTo(0, scrollY);
   tick();
 }
@@ -1021,7 +1063,15 @@ function dock(s, my) {
     const target = ui.target && s.melds.find(m => m.id === ui.target);
     if (st === "play" && s.down[my] && target && sel.length) {
       const fits = !!Engine.tryAddToMeld(target, sel);
-      btns.append(h("button", { class: "btn primary", disabled: busy || !fits, onclick: () => act((st2, now) => Engine.addToMeld(st2, my, target.id, sel.slice(), now)).then(ok => { if (ok) { ui.selected = []; ui.target = null; render(); } }) }, fits ? "Add " + sel.length + " to that meld" : "Doesn't fit that meld"));
+      // A joker added to a run could sit at either end: offer both when both work and give different results
+      const hi = target.type === "run" && sel.some(Engine.isJoker) ? Engine.tryAddToMeld(target, sel, "high") : null;
+      const lo = hi ? Engine.tryAddToMeld(target, sel, "low") : null;
+      const addWith = end => act((st2, now) => Engine.addToMeld(st2, my, target.id, sel.slice(), now, end)).then(ok => { if (ok) { ui.selected = []; ui.target = null; render(); } });
+      if (hi && lo && hi.low !== lo.low) {
+        const endLabel = m => Engine.rankLabel(m.low) + "–" + Engine.rankLabel(m.low + m.cards.length - 1);
+        btns.append(h("button", { class: "btn primary", disabled: busy, onclick: () => addWith("high") }, "Joker on high end (" + endLabel(hi) + ")"),
+          h("button", { class: "btn primary", disabled: busy, onclick: () => addWith("low") }, "Joker on low end (" + endLabel(lo) + ")"));
+      } else btns.append(h("button", { class: "btn primary", disabled: busy || !fits, onclick: () => act((st2, now) => Engine.addToMeld(st2, my, target.id, sel.slice(), now)).then(ok => { if (ok) { ui.selected = []; ui.target = null; render(); } }) }, fits ? "Add " + sel.length + " to that meld" : "Doesn't fit that meld"));
       if (sel.length === 1 && Engine.jokerSlotFor(target, sel[0]) >= 0)
         btns.append(h("button", { class: "btn", onclick: () => { ui.swap = { meldId: target.id, cardId: sel[0] }; ui.target = null; render(); } }, "Swap for joker"));
     }
@@ -1041,7 +1091,8 @@ function dock(s, my) {
 
   d.append(h("div", { class: "handhead" },
     h("span", { text: "Your hand · " + hand.length + " cards" + (sel.length ? " · " + sel.length + " selected" : "") }),
-    h("button", { class: "btn link", onclick: () => { ui.acesHigh = !ui.acesHigh; local.set("sevens.acesHigh", ui.acesHigh); render(); } }, ui.acesHigh ? "Put aces low" : "Put aces high")));
+    h("div", { class: "seg", role: "group", "aria-label": "Sort your hand" },
+      [["number", "By number"], ["suit", "By suit"]].map(([k, lbl]) => h("button", { class: ui.sort === k ? "on" : "", "aria-pressed": String(ui.sort === k), onclick: () => { ui.sort = k; local.set("sevens.sort2", k); render(); } }, lbl)))));
   d.append(h("div", { class: "hand" }, shown.map(id => cardEl(id, {
     selected: sel.includes(id), fresh: id === s.turn.drawn || id === s.turn.picked,
     onclick: () => { ui.selected = sel.includes(id) ? sel.filter(x => x !== id) : sel.concat(id); render(); },
@@ -1049,15 +1100,56 @@ function dock(s, my) {
   if (btns.childNodes.length) d.append(btns);
   return d;
 }
-// Sort the hand: suits kept together (♠ ♥ ♣ ♦, alternating colors), lowest to highest rank inside each suit, jokers last
+// Sort the hand. "By number": A, 2, 3 … K with suits in a fixed order inside each number.
+// "By suit": ♠ ♥ ♣ ♦ (alternating colors), A to K inside each suit. Jokers always go last.
 function sortHand(ids) {
   const suitOrder = { S: 0, H: 1, C: 2, D: 3 };
-  const rankValue = c => (c.rank === 1 && ui.acesHigh ? 14 : c.rank);
   return ids.sort((a, b) => {
     const A = Engine.card(a), B = Engine.card(b);
     if (A.joker || B.joker) return (A.joker - B.joker) || a - b;
-    return (suitOrder[A.suit] - suitOrder[B.suit]) || (rankValue(A) - rankValue(B)) || a - b;
+    if (ui.sort === "suit") return (suitOrder[A.suit] - suitOrder[B.suit]) || (A.rank - B.rank) || a - b;
+    return (A.rank - B.rank) || (suitOrder[A.suit] - suitOrder[B.suit]) || a - b;
   });
+}
+
+// Table chat: pinned to the very bottom of the screen, below your cards. It is built once and only
+// its message list is refreshed, so the keyboard stays open while the game updates around it.
+let chatInput = null, chatList = null, chatMore = null;
+function buildChat() {
+  const bar = document.getElementById("chatbar");
+  chatInput = h("input", { type: "text", id: "chat", placeholder: "Say something to the table", maxlength: "200", autocomplete: "off", enterkeyhint: "send" });
+  chatInput.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendChat(); } });
+  chatList = h("div", { class: "msgs", "aria-live": "polite" });
+  chatMore = h("button", { class: "btn link", onclick: () => { ui.chatOpen = !ui.chatOpen; updateChat(); } });
+  bar.append(h("div", { class: "chat" },
+    h("div", { class: "handhead" }, h("span", { text: "Table chat" }), chatMore),
+    chatList,
+    h("div", { class: "row" }, chatInput, h("button", { class: "btn", onclick: sendChat }, "Send"))));
+  // keep the hand dock sitting just above the chat bar, whatever its height
+  new ResizeObserver(() => document.documentElement.style.setProperty("--chat-h", bar.offsetHeight + "px")).observe(bar);
+}
+function updateChat() {
+  const bar = document.getElementById("chatbar");
+  bar.hidden = !(loaded && backend);
+  if (bar.hidden) return;
+  if (!chatInput) buildChat();
+  const shown = ui.chatOpen ? chat.slice(-30) : chat.slice(-2);
+  chatList.className = "msgs" + (ui.chatOpen ? " open" : "");
+  chatList.replaceChildren(...(shown.length
+    ? shown.map(m => h("div", { class: "msg" + (myPids.includes(m.pid) ? " mine" : "") }, h("b", { text: (m.name || "Someone") + ": " }), m.text))
+    : [h("div", { class: "none", text: "No messages yet." })]));
+  chatMore.hidden = chat.length <= 2;
+  chatMore.textContent = ui.chatOpen ? "Show less" : "Show more";
+  chatList.scrollTop = chatList.scrollHeight;
+}
+async function sendChat() {
+  const text = chatInput.value.trim().slice(0, 200);
+  if (!text || !backend) return;
+  const pid = me() || "guest";
+  const name = (state && Engine.seatOf(state, pid) >= 0) ? Engine.nameOf(state, pid) : (local.get("sevens.name", "") || "Guest");
+  chatInput.value = "";
+  try { await backend.chatSend({ pid, name, text, t: Date.now() }); }
+  catch (e) { chatInput.value = text; showToast("Couldn't send that message. Try again."); }
 }
 
 // Building the round's melds before going down (nothing is saved until "Lay them down")
