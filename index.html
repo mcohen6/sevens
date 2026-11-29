@@ -234,6 +234,7 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .cleanrow { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--felt-line); }
 .tablewrap input.pts { width: 54px; min-height: 32px; padding: 4px 6px; font: inherit; font-size: 16px; text-align: right; color: var(--text); background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 6px; }
 .row.rounds > .btn { flex: 0 0 auto; min-width: 36px; }
+.pausebtns { display: flex; flex-direction: column; gap: 8px; }
 .cleanrow select { font: inherit; font-size: 16px; min-height: 40px; border-radius: 8px; background: var(--felt-deep); color: var(--text); border: 1px solid var(--felt-line); padding: 6px; }
 /* Press-and-hold to drag cards in your hand */
 .hand .card { -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -487,7 +488,7 @@ const Engine = (() => {
     s.players.forEach(p => { s.hands[p.pid] = deck.splice(0, 11); s.down[p.pid] = false; s.takes[p.pid] = 0; gotCards(s, p.pid, s.hands[p.pid]); });
     const dealerPid = s.players[s.dealer].pid;
     s.hands[dealerPid].push(deck.pop()); gotCards(s, dealerPid, s.hands[dealerPid].slice(-1));
-    s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null; s.fresh = {};
+    s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null; s.fresh = {}; s.idle = 0;
     s.phase = "playing";
     s.turn = { seat: s.dealer, stage: "opening", picked: null, drawn: null, discarder: null, started: now, deadline: now + turnLength(s) * 1000 };
     const req = ROUNDS[s.round - 1];
@@ -617,6 +618,7 @@ const Engine = (() => {
     if (cardId === s.turn.picked && hand.length > 1) fail("You can't discard the card you just picked up.");
     removeFromHand(s, pid, [cardId]);
     s.discard.push(cardId);
+    s.idle = 0;                          // a real move; timeout() puts its own count back afterwards
     if (s.fresh) delete s.fresh[pid];   // your turn is over, so your new cards are no longer new
     turnDone(s, pid, now);
     log(s, now, nameOf(s, pid) + " discarded the " + label(cardId) + ".");
@@ -656,7 +658,7 @@ const Engine = (() => {
   function isTestPlayer(s, pid) { const p = s.players[seatOf(s, pid)]; return !!p && isTestName(p.origName || p.name); }
   function devSkipToRound(s, pid, round, now) {
     if (!isTestPlayer(s, pid)) fail("Only test players can do that.");
-    if (s.phase !== "playing" && s.phase !== "roundOver") fail("Start a game first.");
+    if (s.phase !== "playing" && s.phase !== "roundOver" && s.phase !== "paused") fail("Start a game first.");
     round = Math.max(1, Math.min(ROUNDS.length, Math.floor(round)));
     // keep scores for the rounds before it (missing ones count as 0), drop the rest
     s.players.forEach(p => { const sc = (s.scores[p.pid] || []).slice(0, round - 1); while (sc.length < round - 1) sc.push(0); s.scores[p.pid] = sc; });
@@ -688,7 +690,10 @@ const Engine = (() => {
     const hand = s.hands[pid];
     const options = hand.filter(id => id !== s.turn.picked);
     const pick = (options.length ? options : hand)[Math.floor(Math.random() * (options.length || hand.length))];
-    return discard(s, pid, pick, now);
+    const idle = s.idle || 0;
+    discard(s, pid, pick, now);
+    if (s.phase === "playing") s.idle = idle;          // bots don't count as someone playing
+    return s;
   }
 
   /* ---------- Turn timer runs out ----------
@@ -707,7 +712,51 @@ const Engine = (() => {
       const pool = options.length ? options : hand.filter(id => id !== s.turn.picked);
       pick = (pool.length ? pool : hand).slice().sort((a, b) => points(b) - points(a))[0];
     }
-    return discard(s, pid, pick, now);
+    const skipped = (s.idle || 0) + 1;
+    discard(s, pid, pick, now);
+    if (s.phase !== "playing") return s;             // that discard ended the round
+    s.idle = skipped;
+    if (skipped >= idleLimit(s)) pauseGame(s, now);
+    return s;
+  }
+
+  /* ---------- Auto-pause (Max's request) ----------
+     If every (non-bot) player's turn times out in a row, one full trip around the table, nobody is
+     playing, so the game pauses. Any player can then: keep playing, restart the round, restart the
+     whole game, or go back to the lobby (main menu). `s.idle` counts timed-out turns in a row; any
+     real move resets it, test bots' moves don't count either way. */
+  function idleLimit(s) { const people = s.players.filter(p => !isBot(s, p.pid)).length; return people ? people : Infinity; }
+  function pauseGame(s, now) {
+    s.phase = "paused"; s.pausedAt = now; s.takeCalls = []; s.timerVote = null;
+    log(s, now, "Everyone's turn timed out, so the game is paused.");
+    return s;
+  }
+  function requirePaused(s, pid) {
+    if (s.phase !== "paused") fail("The game isn't paused.");
+    if (seatOf(s, pid) < 0) fail("Only players at the table can choose.");
+  }
+  function resumeGame(s, pid, now) {
+    requirePaused(s, pid);
+    s.phase = "playing"; s.idle = 0;
+    s.turn.started = now; s.turn.deadline = now + turnLength(s) * 1000; s.turn.statsDone = false;
+    log(s, now, nameOf(s, pid) + " un-paused the game.");
+    return s;
+  }
+  function restartRound(s, pid, now) {
+    requirePaused(s, pid);
+    log(s, now, nameOf(s, pid) + " restarted round " + s.round + ".");
+    return deal(s, now);                               // same round, same dealer, fresh cards; earlier rounds' scores stay
+  }
+  function restartGame(s, pid, now) {
+    requirePaused(s, pid);
+    const by = nameOf(s, pid);
+    s.phase = "lobby"; startGame(s, now);
+    log(s, now, by + " restarted the whole game.");
+    return s;
+  }
+  function pausedToLobby(s, pid, now) {
+    requirePaused(s, pid);
+    const t = backToLobby(s, now); t.players = []; return t;   // like the end of a game: everyone sits down again
   }
 
   /* ---------- Scoring: everyone else counts the cards left in hand ---------- */
@@ -881,7 +930,7 @@ const Engine = (() => {
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
     turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
-    isBot, botMove, freshFor, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
+    isBot, botMove, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
 
@@ -1524,6 +1573,7 @@ function screenGame() {
 
   if (seated && s.phase === "playing") out.push(dock(s, my));
   if (s.phase === "roundOver" || s.phase === "gameOver") out.push(scoreSheet(s));
+  if (s.phase === "paused") out.push(pausedSheet(s));
   if (ui.menu) out.push(settingsDrawer(s));
   if (ui.takeover) out.push(takeoverSheet(s));
   return out;
@@ -1531,6 +1581,7 @@ function screenGame() {
 
 // One line telling you what's happening and what you can do
 function statusLine(s, my) {
+  if (s.phase === "paused") return h("div", { class: "status alert", text: "Game paused." });
   if (s.phase !== "playing") return h("div", { class: "status", text: "Round over." });
   const turnPid = Engine.current(s), tn = Engine.nameOf(s, turnPid), top = s.discard[s.discard.length - 1];
   const mine = turnPid === my, st = s.turn.stage;
@@ -1877,6 +1928,22 @@ function scoreSheet(s) {
       : h("button", { class: "btn primary", disabled: busy, onclick: () => act((st, now) => Engine.nextRound(st, now)) }, s.round >= 7 ? "See final results" : "Deal round " + (s.round + 1))));
 }
 
+/* ---------- Paused: everyone's turn timed out in a row. Any player picks what happens next ---------- */
+function pausedSheet(s) {
+  const my = me(), seated = Engine.seatOf(s, my) >= 0;
+  const choose = fn => act((st, now) => fn(st, my, now));
+  return h("div", { class: "overlay" }, h("div", { class: "sheet", role: "dialog", "aria-label": "Game paused" },
+    h("h2", { text: "Game paused" }),
+    h("p", { class: "muted", text: "Everyone's turn ran out in a row, so the game stopped. Round " + s.round + " of 7. What next?" }),
+    seated ? h("div", { class: "pausebtns" },
+      h("button", { class: "btn primary", disabled: busy, onclick: () => choose(Engine.resumeGame) }, "Keep playing"),
+      h("button", { class: "btn", disabled: busy, onclick: () => choose(Engine.restartRound) }, "Restart round " + s.round),
+      h("button", { class: "btn", disabled: busy, onclick: () => choose(Engine.restartGame) }, "Restart the whole game"),
+      h("button", { class: "btn take", disabled: busy, onclick: () => choose(Engine.pausedToLobby) }, "Back to the main menu"))
+      : h("p", { class: "muted", text: "A player at the table can pick what happens next." }),
+    h("p", { class: "muted small", text: "Restarting the round deals it again and keeps earlier rounds' scores. Restarting the game starts round 1 with everyone's score at 0. The main menu empties the seats so people sit down again." })));
+}
+
 /* ---------- End-of-game summary: places, awards, stats, then Ready votes ---------- */
 const ORDINAL = n => n + (n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th");
 function gameSummary(s) {
@@ -2013,7 +2080,7 @@ function takeoverSheet(s) {
 
 /* ---------- Hidden test tools: only shown to a player named "test…" ---------- */
 function testTools(s, my) {
-  const canSkip = s.phase === "playing" || s.phase === "roundOver";
+  const canSkip = s.phase === "playing" || s.phase === "roundOver" || s.phase === "paused";
   const lastRound = s.phase === "playing" ? s.round - 1 : s.round;   // rounds that have points so far
   const skip = r => act((st, now) => Engine.devSkipToRound(st, my, r, now)).then(ok => { if (ok) { resetSelection(); ui.menu = false; render(); } });
   const grid = lastRound > 0 ? h("div", { class: "tablewrap" }, h("table", {},
