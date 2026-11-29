@@ -912,15 +912,18 @@ const Engine = (() => {
   /* ---------- Bots in the lobby (Max's request) ----------
      Anyone can fill an empty seat with a computer player before the game starts. */
   const AI_SMARTS_LABEL = { dumb: "Dumber", medium: "Medium", smart: "Smarter" };
+  const BOT_NAMES = ["Dexter", "Appa", "Momo", "Cassius", "Cleo", "Lady", "Boris", "Rodger"];   // bot names (Max's list)
   const AI_SPEED_LABEL = { slow: "Slow", medium: "Medium", fast: "Fast" };
   function addBot(s, ai, now) {
     if (s.phase !== "lobby") fail("Bots can only sit down before the game starts.");
     if (s.players.length >= MAX_PLAYERS) fail("The table is full (" + MAX_PLAYERS + " players).");
     ai = { speed: AI_SPEED_SECONDS[ai && ai.speed] ? ai.speed : "medium", smarts: AI_SMARTS_LABEL[ai && ai.smarts] ? ai.smarts : "medium" };
-    let n = 1; while (s.players.some(p => p.name === "🤖 Bot " + n)) n++;
-    const pid = "bot" + now.toString(36) + n;
-    s.players.push({ pid, name: "🤖 Bot " + n, device: null, bot: true, ai });
-    log(s, now, "🤖 Bot " + n + " (" + AI_SPEED_LABEL[ai.speed] + ", " + AI_SMARTS_LABEL[ai.smarts] + ") sat down.");
+    // Max's list: each bot gets a random name nobody at the table is using
+    const free = BOT_NAMES.filter(n => !s.players.some(p => p.name === "🤖 " + n));
+    const name = "🤖 " + (free.length ? free[Math.floor(Math.random() * free.length)] : "Bot " + (s.players.length + 1));
+    const pid = "bot" + now.toString(36) + s.players.length;
+    s.players.push({ pid, name, device: null, bot: true, ai });
+    log(s, now, name + " (" + AI_SPEED_LABEL[ai.speed] + ", " + AI_SMARTS_LABEL[ai.smarts] + ") sat down.");
     return s;
   }
 
