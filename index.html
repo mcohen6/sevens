@@ -211,6 +211,8 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .lobbytop { display: flex; justify-content: flex-end; padding-top: 10px; margin-bottom: -18px; }
 .vote { background: rgba(224,178,74,.14); border: 1px solid var(--brass); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: calc(14px * var(--ts, 1)); }
 .vote .row .btn { min-height: 38px; padding: 6px 12px; }
+.top .endask { flex: 1 1 100%; text-align: center; }   /* "Vote to end the round" link once everyone is down */
+.endask .btn { min-height: 30px; padding: 2px 8px; font-size: calc(13px * var(--ts, 1)); }
 @media (prefers-reduced-motion: no-preference) { .drawer { animation: slidein .18s ease-out; } @keyframes slidein { from { transform: translateX(100%); } } }
 /* End-of-game summary and history page */
 .podium { display: flex; flex-direction: column; gap: 6px; }
@@ -469,6 +471,7 @@ const Engine = (() => {
       handoffs: {},     // handoffs: seats whose player has invited someone to take over { pid: time }
       turnSeconds: TURN_SECONDS,  // current turn timer for this table (changed in Settings)
       timerVote: null,            // open vote to change the timer mid-game (see below)
+      endVote: null,              // open vote to end a stuck round { by, yes, no, ends } (see "Ending a stuck round")
       seatVote: null,             // open vote about a player who keeps missing turns { target, ends, votes, ai }
       missed: {},                 // timed-out turns in a row, per player
       stats: {} };                // per-player game stats for the end-of-game awards (see "Game stats")          // open vote to change the timer mid-game { secs, by, yes: {pid:true}, no: {pid:true}, ends }
@@ -512,7 +515,7 @@ const Engine = (() => {
     s.players.forEach(p => { s.hands[p.pid] = deck.splice(0, 11); s.down[p.pid] = false; s.takes[p.pid] = 0; gotCards(s, p.pid, s.hands[p.pid]); });
     const dealerPid = s.players[s.dealer].pid;
     s.hands[dealerPid].push(deck.pop()); gotCards(s, dealerPid, s.hands[dealerPid].slice(-1));
-    s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null; s.fresh = {}; s.idle = 0;
+    s.deck = deck; s.discard = []; s.melds = []; s.takeCalls = []; s.lastRound = null; s.fresh = {}; s.idle = 0; s.endVote = null;
     s.deals = (s.deals || 0) + 1;      // every phone plays the shuffle sound when this goes up
     s.phase = "playing";
     s.turn = { seat: s.dealer, stage: "opening", picked: null, drawn: null, discarder: null, started: now, deadline: now + turnLength(s) * 1000 };
@@ -1046,7 +1049,7 @@ const Engine = (() => {
      real move resets it, test bots' moves don't count either way. */
   function idleLimit(s) { const people = s.players.filter(p => !isBot(s, p.pid) && !p.ai).length; return people ? people : Infinity; }
   function pauseGame(s, now) {
-    s.phase = "paused"; s.pausedAt = now; s.takeCalls = []; s.timerVote = null;
+    s.phase = "paused"; s.pausedAt = now; s.takeCalls = []; s.timerVote = null; s.endVote = null;
     log(s, now, "Everyone's turn timed out, so the game is paused.");
     return s;
   }
@@ -1078,6 +1081,43 @@ const Engine = (() => {
     const t = backToLobby(s, now); t.players = []; return t;   // like the end of a game: everyone sits down again
   }
 
+  /* ---------- Ending a stuck round (Max's rule, 2026-11-29) ----------
+     Once everyone is down nobody can lay new melds, so a round can get stuck: leftover cards fit
+     nowhere and the pile just cycles. Then anyone can ask to end the round where it stands. It
+     takes EVERY player saying yes (bots count as yes); one "No" or END_VOTE_SECONDS with no
+     decision and play carries on. If it passes, everyone counts the cards left in hand (nobody scores 0). */
+  const END_VOTE_SECONDS = 60;
+  function allDown(s) { return s.players.length > 0 && s.players.every(p => s.down[p.pid]); }
+  function canAskEndRound(s, pid) { return s.phase === "playing" && seatOf(s, pid) >= 0 && allDown(s) && !s.endVote; }
+  function proposeEndRound(s, pid, now) {
+    if (s.phase !== "playing") fail("The round isn't being played right now.");
+    if (seatOf(s, pid) < 0) fail("Only players at the table can ask.");
+    if (!allDown(s)) fail("You can only end a round early once everyone is down.");
+    if (s.endVote) fail("There's already a vote to end the round.");
+    s.endVote = { by: pid, yes: { [pid]: true }, no: {}, ends: now + END_VOTE_SECONDS * 1000 };
+    log(s, now, nameOf(s, pid) + " asked to end the round here. Everyone has to agree.");
+    return settleEndVote(s, now);
+  }
+  function voteEndRound(s, pid, yes, now) {
+    const v = s.endVote;
+    if (!v || now >= v.ends) fail("That vote is over.");
+    if (seatOf(s, pid) < 0) fail("Only players at the table can vote.");
+    v.yes = v.yes || {}; v.no = v.no || {};
+    delete v.yes[pid]; delete v.no[pid];
+    (yes ? v.yes : v.no)[pid] = true;
+    return settleEndVote(s, now);
+  }
+  // People who still have to say yes (computer players always agree)
+  function endVoteWaiting(s) { const v = s.endVote; return v ? s.players.filter(p => !p.ai && !(v.yes || {})[p.pid]) : []; }
+  function settleEndVote(s, now) {
+    const v = s.endVote; if (!v) return s;
+    const no = Object.keys(v.no || {}).filter(pid => seatOf(s, pid) >= 0);
+    if (no.length) { s.endVote = null; log(s, now, nameOf(s, no[0]) + " said no, so the round goes on."); return s; }
+    if (!endVoteWaiting(s).length) { s.endVote = null; log(s, now, "Everyone agreed to end the round here. Everyone counts their cards."); return endRound(s, null, now); }
+    if (now >= v.ends) { s.endVote = null; log(s, now, "Not everyone agreed in time, so the round goes on."); }
+    return s;
+  }
+
   /* ---------- Scoring: everyone else counts the cards left in hand ---------- */
   function endRound(s, winner, now) {
     const pts = {};
@@ -1086,7 +1126,7 @@ const Engine = (() => {
       s.scores[p.pid] = (s.scores[p.pid] || []).concat(pts[p.pid]);
     });
     s.lastRound = { round: s.round, winner, points: pts };
-    s.phase = "roundOver"; s.turn = null; s.takeCalls = [];
+    s.phase = "roundOver"; s.turn = null; s.takeCalls = []; s.endVote = null;
     if (winner) log(s, now, nameOf(s, winner) + " went out and won round " + s.round + ".");   // winner null = nobody could go out
     return s;
   }
@@ -1252,7 +1292,7 @@ const Engine = (() => {
     newTable, join, leave, startGame, drawDeck, drawDiscard, callTake, goDown, addToMeld, swapJoker, discard,
     timeout, nextRound, backToLobby, inviteHandoff, cancelHandoff, takeOver, claimSeat,
     turnLength, votesNeeded, setTimer, proposeTimer, voteTimer, settleVote, statsFor,
-    isBot, botMove, addBot, voteSeat, settleSeatVote, seatVoteCount, seatVotesNeeded, seatVoters, AI_SMARTS_LABEL, AI_SPEED_LABEL, SEAT_VOTE_SECONDS, aiOf, aiStep, aiTakes, aiDue, findMelds, AI_SPEED_SECONDS, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, settleSummary, places, gameRecord, awards };
+    isBot, botMove, addBot, voteSeat, settleSeatVote, seatVoteCount, seatVotesNeeded, seatVoters, AI_SMARTS_LABEL, AI_SPEED_LABEL, SEAT_VOTE_SECONDS, aiOf, aiStep, aiTakes, aiDue, findMelds, AI_SPEED_SECONDS, freshFor, idleLimit, resumeGame, restartRound, restartGame, pausedToLobby, isTestPlayer, devSkipToRound, devSetPoints, readyUp, readyCount, readyNeeded, canAskEndRound, proposeEndRound, voteEndRound, settleEndVote, endVoteWaiting, settleSummary, places, gameRecord, awards };
 })();
 /* ENGINE-END */
 
@@ -1399,6 +1439,7 @@ function normalize(s) {
   if (s.seatVote) s.seatVote.votes = s.seatVote.votes || {};
   s.missed = s.missed || {};
   if (s.timerVote) { s.timerVote.yes = s.timerVote.yes || {}; s.timerVote.no = s.timerVote.no || {}; }
+  if (s.endVote) { s.endVote.yes = s.endVote.yes || {}; s.endVote.no = s.endVote.no || {}; }
   if (s.turn) for (const k of ["picked", "drawn", "discarder"]) if (s.turn[k] === undefined) s.turn[k] = null;
   return s;
 }
@@ -1711,6 +1752,16 @@ function tick() {
       const seq = state.seq;
       act((s, now) => { if (s.seq !== seq) throw new Error("stale"); return isTurn ? Engine.aiStep(s, now) : Engine.aiTakes(s, now); }, { quiet: true })
         .finally(() => { ui.aiBusy = false; });
+    }
+  }
+  // Vote to end a stuck round: countdown, and close it when time is up
+  const ev = state && state.endVote;
+  if (ev) {
+    const el4 = document.getElementById("endvote-left");
+    if (el4) el4.textContent = fmtTime(Math.max(0, Math.ceil((ev.ends - Date.now()) / 1000)));
+    if (Date.now() > ev.ends + 1000 && !ui.endVoteBusy) {
+      ui.endVoteBusy = true;
+      act((s, now) => Engine.settleEndVote(s, now), { quiet: true }).finally(() => { ui.endVoteBusy = false; });
     }
   }
   const v = state && state.timerVote;
@@ -2090,6 +2141,7 @@ function rulesSheet() {
         p("Empty draw pile.", "Shuffle the discards (except the top card) into a new pile.")),
       sec("Scoring and winning",
         p("", "When a round ends, everyone else adds up the cards left in their hand. The player who went out scores 0. Lowest total after 7 rounds wins, and ties all win."),
+        p("Stuck round.", "Once everyone is down, anyone can ask to end the round where it stands (for when leftover cards can't go anywhere). Every player has to agree. If they do, everyone counts the cards left in hand and nobody scores 0."),
         h("p", { class: "muted small", text: "Example: caught with a joker, an ace and two 9s = 50 + 20 + 10 + 10 = 90 points." })),
       h("button", { class: "btn primary", onclick: close }, "Got it")));
 }
@@ -2144,7 +2196,7 @@ function screenGame() {
     s.phase === "playing" ? h("div", { class: "timer", id: "timer", "aria-label": "Time left this turn", text: "" }) : null,
     h("button", { class: "iconbtn", "aria-label": Sound.muted ? "Turn sound on" : "Turn sound off", onclick: () => { Sound.toggle(); render(); } }, Sound.muted ? "🔇" : "🔊"),
     settingsButton(),
-    voteBanner(s), seatVoteBanner(s)));   // timer vote (if one is open) sits inside the sticky top bar so it's always visible
+    voteBanner(s), seatVoteBanner(s), endRoundBanner(s)));   // timer vote (if one is open) sits inside the sticky top bar so it's always visible
 
   // Players strip
   // Players strip: one equal-width tile per player so everyone fits on screen at once.
@@ -2534,7 +2586,7 @@ function scoreSheet(s) {
   const lr = s.lastRound, over = s.phase === "gameOver";
   const win = over ? Engine.winners(s) : [];
   const rows = s.players.map(p => ({ p, last: lr ? lr.points[p.pid] : 0, tot: Engine.total(s, p.pid) })).sort((a, b) => a.tot - b.tot);
-  const title = over ? (win.length > 1 ? "Tie! " : "") + win.map(pid => Engine.nameOf(s, pid)).join(" & ") + (win.length > 1 ? " win" : " wins") : lr && lr.winner ? Engine.nameOf(s, lr.winner) + " went out" : lr ? "Nobody could go out" : "Round over";
+  const title = over ? (win.length > 1 ? "Tie! " : "") + win.map(pid => Engine.nameOf(s, pid)).join(" & ") + (win.length > 1 ? " win" : " wins") : lr && lr.winner ? Engine.nameOf(s, lr.winner) + " went out" : lr ? "Round ended by vote" : "Round over";
   return h("div", { class: "overlay" }, h("div", { class: "sheet", role: "dialog", "aria-label": "Scores" },
     h("h2", { text: title }),
     h("p", { class: "muted", text: over ? "Final totals after 7 rounds. Lowest score wins." : "Round " + s.round + " of 7 is done. Points are the cards left in each hand." }),
@@ -2734,6 +2786,27 @@ function voteBanner(s) {
     seated ? h("div", { class: "row" },
       h("button", { class: "btn" + (mine === "yes" ? " primary" : ""), disabled: busy, "aria-pressed": String(mine === "yes"), onclick: () => vote(true) }, "Yes"),
       h("button", { class: "btn" + (mine === "no" ? " take" : ""), disabled: busy, "aria-pressed": String(mine === "no"), onclick: () => vote(false) }, "No")) : null);
+}
+
+// Ending a stuck round (Max's rule): once everyone is down, anyone can ask; every player must say yes
+function endRoundBanner(s) {
+  if (s.phase !== "playing") return null;
+  const my = me(), seated = Engine.seatOf(s, my) >= 0, v = s.endVote;
+  if (!v) {
+    if (!seated || !Engine.canAskEndRound(s, my)) return null;
+    return h("div", { class: "endask" }, h("button", { class: "btn link", disabled: busy,
+      onclick: () => act((st, now) => Engine.proposeEndRound(st, my, now)) }, "Nobody can go out? Vote to end the round"));
+  }
+  if (Date.now() > v.ends) return null;
+  const waiting = Engine.endVoteWaiting(s);
+  const mine = v.yes && v.yes[my] ? "yes" : v.no && v.no[my] ? "no" : null;
+  const vote = yesVote => act((st, now) => Engine.voteEndRound(st, my, yesVote, now));
+  return h("div", { class: "vote", role: "status" },
+    h("div", {}, h("b", { text: Engine.nameOf(s, v.by) }), " wants to end the round here. Everyone counts the cards left in hand. ",
+      "Everyone has to agree" + (waiting.length ? " (waiting on " + waiting.map(p => p.name).join(", ") + ")" : "") + " · ", h("span", { id: "endvote-left", text: "" }), " left"),
+    seated ? h("div", { class: "row" },
+      h("button", { class: "btn" + (mine === "yes" ? " primary" : ""), disabled: busy, "aria-pressed": String(mine === "yes"), onclick: () => vote(true) }, "Yes, end it"),
+      h("button", { class: "btn" + (mine === "no" ? " take" : ""), disabled: busy, "aria-pressed": String(mine === "no"), onclick: () => vote(false) }, "No, keep playing")) : null);
 }
 
 // Bot level picker (speed + smarts), used in the lobby and in the missed-turns vote. Remembered on this phone.
