@@ -235,6 +235,13 @@ input[type=text] { font: inherit; font-size: calc(16px * var(--ts, 1)); padding:
 .tablewrap input.pts { width: 54px; min-height: 32px; padding: 4px 6px; font: inherit; font-size: 16px; text-align: right; color: var(--text); background: var(--felt-deep); border: 1px solid var(--felt-line); border-radius: 6px; }
 .row.rounds > .btn { flex: 0 0 auto; min-width: 36px; }
 .pausebtns { display: flex; flex-direction: column; gap: 8px; }
+.sheet.rules { gap: 10px; }
+.sheet.rules > *, .rules-sec > * { flex-shrink: 0; }   /* long page: let it scroll instead of squashing the tables */
+.sheet.rules .rhead { flex-wrap: nowrap; } .sheet.rules .rhead > .btn { flex: 0 0 auto; }
+.sheet.rules p, .sheet.rules li { line-height: 1.45; margin: 0; }
+.sheet.rules ol, .sheet.rules ul { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
+.rules-sec { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--felt-line); padding-top: 12px; }
+.rules-sec h3 { font-size: calc(17px * var(--ts, 1)); color: var(--brass); }
 .cardtxt { display: inline-block; background: #fffdf7; color: var(--ink); border-radius: 4px; padding: 0 4px; font-family: var(--font-display); font-weight: 800; line-height: 1.35; white-space: nowrap; }
 .cardtxt.red { color: var(--red); }
 .botpick { display: flex; flex-direction: column; gap: 6px; }
@@ -1939,6 +1946,7 @@ function render() {
   else if (Engine.seatOf(state, me()) < 0 && !ui.watching) { app.append(screenWhoAreYou()); if (ui.takeover) { const t = takeoverSheet(state); if (t) app.append(t); } }
   else app.append(...screenGame());
   if (ui.history && loaded) app.append(historySheet());
+  if (ui.rules) app.append(rulesSheet());
   if (ui.toast) app.append(h("div", { class: "toast", role: "status", text: ui.toast }));
   updateChat();
   window.scrollTo(0, scrollY);
@@ -1999,7 +2007,8 @@ function screenLobby() {
     h("button", { class: "btn", onclick: summonPlayers }, "📣 Summon players"),
     h("button", { class: "btn", onclick: () => { ui.history = true; render(); } }, "📊 Player history"),
     h("button", { class: "btn link", onclick: () => sit(true) }, "Add a test player on this phone (for trying the game alone)"),
-    h("p", { class: "muted small", text: "Turn timer: " + Engine.turnLength(s) + " seconds (change it in Settings ⚙︎). When time runs out you automatically draw from the pile and discard that card." }));
+    h("p", { class: "muted small", text: "Turn timer: " + Engine.turnLength(s) + " seconds (change it in Settings ⚙︎). When time runs out you automatically draw from the pile and discard that card." }),
+    h("button", { class: "btn link", onclick: () => { ui.rules = true; render(); } }, "📖 How to play"));
 }
 
 /* ---------- Table picker (several tables at once) ----------
@@ -2022,6 +2031,51 @@ function tablesBar() {
           h("span", { class: "tp", text: names }));
       }),
       canNew ? h("button", { class: "tchip new", disabled: busy, onclick: startNewTable }, h("b", { text: "＋ Start new table" }), h("span", { class: "tp", text: "Every table is playing" })) : null));
+}
+
+/* ---------- How to play: the family rulebook (Max's Sevens Rulebook doc), shown inside the app ----------
+   Kept in the app so anyone can read it without a Claude account. Update this if the rulebook changes. */
+function rulesSheet() {
+  const close = () => { ui.rules = false; render(); };
+  const sec = (title, ...kids) => h("div", { class: "rules-sec" }, h("h3", { text: title }), ...kids);
+  const p = (b, text) => h("p", {}, b ? h("b", { text: b + " " }) : null, text);
+  const list = (items, ordered) => h(ordered ? "ol" : "ul", {}, items.map(x => h("li", {}, ...(Array.isArray(x) ? [h("b", { text: x[0] + " " }), x[1]] : [x]))));
+  const table = (head, rows) => h("div", { class: "tablewrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, head.map(x => h("th", { text: x })))), h("tbody", {}, rows.map(r => h("tr", {}, r.map(x => h("td", { text: String(x) })))))));
+  return h("div", { class: "overlay", onclick: e => { if (e.target === e.currentTarget) close(); } },
+    h("div", { class: "sheet full rules", role: "dialog", "aria-label": "How to play" },
+      h("div", { class: "row rhead" }, h("h2", { text: "📖 How to play", style: "flex:1" }), h("button", { class: "btn", onclick: close }, "Close")),
+      p("", "Sevens is a rummy-style game for 5 players, played over 7 rounds with 2 decks and 4 jokers (108 cards). Each round, everyone races to lay down that round's required melds and then get rid of every card in their hand. Cards left in your hand at the end of a round count against you. The lowest total after round 7 wins."),
+      table(["Round", "Melds to go down", "Fewest cards"], [[1, "1 set + 1 run", 7], [2, "2 sets", 6], [3, "2 runs", 8], [4, "2 sets + 1 run", 10], [5, "2 runs + 1 set", 11], [6, "3 sets", 9], [7, "3 runs", 12]]),
+      h("p", { class: "muted small", text: "A set needs at least 3 cards and a run at least 4. You hold 12 cards right after drawing, so in round 7 a player with three 4-card runs goes down and out on the same turn." }),
+      sec("Cards and melds",
+        table(["Card", "Points left in hand"], [["2 through 7", 5], ["8 through King", 10], ["Ace", 20], ["Joker", 50]]),
+        p("Set.", "3 or more cards of the same rank, in any suits. With two decks a set can hold exact duplicates (two 7♥ and a 7♠). In rounds with more than one set, the sets can be the same rank."),
+        p("Run.", "4 or more cards of the same suit in a row. An ace can be low (A-2-3-4) or high (J-Q-K-A), but a run can't wrap around (Q-K-A-2 is not allowed)."),
+        p("Jokers.", "There are 4. A joker is wild: it can stand in for any card in a set or run, and a meld can hold any number of them."),
+        p("Swapping a joker.", "If a joker on the table stands for a card you hold, you can swap your real card in and take the joker. You must play that joker onto a meld the same turn: another meld, or back onto the same one (with A♥ 2♥ 🃏 4♥ down, swap in your 3♥ and put the joker on as the 5♥). You can never keep it, and you can only do this after you've gone down."),
+        p("Bigger melds are fine.", "Sets and runs can be longer than the minimum, and other players can add to them later.")),
+      sec("Dealing and turns",
+        list(["Shuffle both decks and the 4 jokers together.", "Deal 11 cards to each player.", "The dealer takes 1 more (12 cards).", "The rest is the face-down draw pile.", "The dealer starts the round by discarding 1 card face up.", "The deal moves one seat left each round."], true),
+        h("p", {}, h("b", { text: "A normal turn" }), " (play passes to the left):"),
+        list([["Draw.", "Take the top discard or the top face-down card. You always draw first, even with 1 card left. If you pick up the discard, you can't discard that same card this turn."],
+              ["Play (optional).", "Go down if you can. Once you're down, play cards onto any melds on the table."],
+              ["Discard.", "Finish by discarding 1 card. If you got rid of your last card while playing, you don't discard."]], true)),
+      sec("TAKE (claiming a discard out of turn)",
+        p("", "When someone discards, anyone other than the next player can call TAKE, including on the dealer's opening discard."),
+        list(["The next player decides first: \"No, I want it\" (they pick it up as their draw) or \"Yes, you can take it\" (they draw from the pile instead).",
+              "If they let it go, the first player who called TAKE gets the discard plus 1 card from the pile, with no discard (11 cards becomes 13).",
+              "Each player can TAKE 3 times per round, no more.",
+              "Once you've gone down, you can't TAKE for the rest of the round."], true)),
+      sec("Going down and going out",
+        p("Going down.", "On your turn, after drawing, lay down all of the round's required melds at once. Leftover cards stay in your hand."),
+        p("Playing off melds.", "Once down, add cards to any meld on the table, yours or anyone's, as long as it stays a valid set or run. Only on your own turn."),
+        p("Going out.", "The round ends the moment someone has no cards left: by discarding their last card, or by playing it onto a meld."),
+        p("Empty draw pile.", "Shuffle the discards (except the top card) into a new pile.")),
+      sec("Scoring and winning",
+        p("", "When a round ends, everyone else adds up the cards left in their hand. The player who went out scores 0. Lowest total after 7 rounds wins, and ties all win."),
+        h("p", { class: "muted small", text: "Example: caught with a joker, an ace and two 9s = 50 + 20 + 10 + 10 = 90 points." })),
+      h("button", { class: "btn primary", onclick: close }, "Got it")));
 }
 
 /* ---------- Summon players: a ready-made text with the link, sent from your own phone ----------
