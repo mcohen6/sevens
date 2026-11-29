@@ -361,6 +361,10 @@ const FIREBASE_CONFIG = {
   appId: "1:707644529725:web:818462be8548def14d9e54",
 };
 const FIREBASE_SDK_VERSION = "10.12.2";
+// Turn alerts (Web Push). PUSH_WORKER_URL is Max's free Cloudflare Worker that sends the pings;
+// leave it "" and the 🔔 switch stays hidden. VAPID_PUBLIC_KEY matches the private key inside that Worker.
+const PUSH_WORKER_URL = "";
+const VAPID_PUBLIC_KEY = "BFefahVJ7iLTBEt8-1psmLlvkRO7r3DMVAsQtZzCJD7tIC8ExG7HHcFqbpoMhUpnDHRdg5kBACxw19jZ0VoOkfE";
 const CHAT_KEEP = 50;            // how many recent chat messages are kept
 
 /* ENGINE-START */
@@ -1570,6 +1574,10 @@ async function firebaseBackend() {
     // Player history: watch it, and change it safely with a transaction
     historySubscribe(onHist) { return watch(histRef, snap => onHist(History.normalize(snap.val()))); },
     async historyTransact(fn) { await histRef.transaction(cur => fn(History.normalize(cur ? clone(cur) : null)), undefined, false); },
+    // Turn alerts: tables/<TABLE_ID>-push = { subs: { deviceId: { sub, pids, t } }, last: { pid: { title, body, table, t } } }
+    pushSaveDevice(deviceId, rec) { return fdb.ref("tables/" + TABLE_ID + "-push/subs/" + deviceId).set(rec); },
+    async pushDevices() { const v = (await fdb.ref("tables/" + TABLE_ID + "-push/subs").once("value")).val() || {}; return v; },
+    pushSetLast(pid, msg) { return fdb.ref("tables/" + TABLE_ID + "-push/last/" + pid).set(msg); },
     // Table list
     indexSubscribe(onIdx) { return watch(indexRef, snap => onIdx(normIndex(snap.val()))); },
     async indexTransact(fn) { const r = await indexRef.transaction(cur => fn(normIndex(cur)), undefined, false); return normIndex(r.snapshot.val()); },
@@ -1689,6 +1697,7 @@ async function connect() {
     if (!tableIds.includes(currentTable)) openTable(TABLE_ID); else render();
   });
   openTable(currentTable);   // if that table is gone, the index watcher above switches to Table 1
+  Alerts.init();
   setInterval(tick, 1000);
 }
 
@@ -1747,13 +1756,93 @@ async function act(fn, opts = {}) {
   if (quiet) bgBusy = true;
   else { busy = true; render(); for (let i = 0; i < 60 && bgBusy; i++) await sleep(100); }
   try {
+    const before = state;
     const next = await tableApi.transact(fn);
     if (!state || !next || (next.seq || 0) >= (state.seq || 0)) { state = next; peeks[currentTable] = state; }   // never step back to an older copy
+    Alerts.afterMove(before, next);   // turn alerts: the phone that made the move pings whoever is up next
     return true;
   }
   catch (e) { if (!quiet) showToast((e && e.message) || "Something went wrong. Try again."); return false; }
   finally { if (quiet) bgBusy = false; else busy = false; render(); }
 }
+
+/* =====================================================================
+   4b. TURN ALERTS (Max's request) — "🃏 Your turn" on the phone's lock screen, even with Sevens closed.
+   Web Push: each phone that turns alerts on (Settings → 🔔) registers with its push service and saves
+   that subscription in the database. When a move makes it someone's turn, the phone that made the move
+   writes the message to tables/<TABLE_ID>-push/last/<pid> and asks Max's Cloudflare Worker to ping that
+   person's phones. The service worker (sw.js) wakes up, reads the message and shows it.
+   iPhones need iOS 16.4+ and Sevens opened from the Home Screen icon.
+   ===================================================================== */
+const Alerts = (() => {
+  const deviceId = local.get("sevens.deviceId", null) || (() => { const d = newPid(); local.set("sevens.deviceId", d); return d; })();
+  let reg = null;
+  const supported = () => !!(PUSH_WORKER_URL && FIREBASE_CONFIG && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window);
+  const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+  // Register the service worker early (it lives beside index.html on GitHub Pages)
+  function init() { if (!supported()) return; navigator.serviceWorker.register("sw.js").then(r => { reg = r; if (on()) refresh(); }).catch(() => {}); }
+  function on() { return !!local.get("sevens.alerts", false); }
+  // Plain words for the Settings screen
+  function status() {
+    if (!PUSH_WORKER_URL || !FIREBASE_CONFIG) return { can: false, text: "Turn alerts aren't set up yet." };
+    if (isIOS() && !isStandalone()) return { can: false, text: "On iPhone, add Sevens to your Home Screen first (link at the bottom of the lobby), then open it from that icon and turn this on." };
+    if (!supported()) return { can: false, text: "This phone's browser can't do alerts. On iPhone you need iOS 16.4 or newer." };
+    if (Notification.permission === "denied") return { can: false, text: "Notifications are blocked for Sevens. Turn them on in the iPhone's Settings → Notifications → Sevens." };
+    return { can: true, text: on() ? "You'll get an alert when it's your turn, even with Sevens closed." : "Get an alert on this phone when it's your turn, even with Sevens closed." };
+  }
+  // Tell the service worker which players this phone holds, and save this phone's subscription
+  async function refresh() {
+    try { await (await caches.open("sevens-sw")).put("me.json", new Response(JSON.stringify({ pids: myPids }))); } catch (e) {}
+    try {
+      reg = reg || await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_PUBLIC_KEY) });
+      await backend.pushSaveDevice(deviceId, { sub: sub.toJSON(), pids: myPids.slice(), t: Date.now() });
+      return true;
+    } catch (e) { return false; }
+  }
+  function keyBytes(b64) { const s = atob(b64.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64.length + 3) % 4)); return Uint8Array.from(s, c => c.charCodeAt(0)); }
+  // The 🔔 switch. Must run from a tap (iPhones only ask for permission after one).
+  async function setOn(want) {
+    if (want) {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") { showToast("Notifications weren't allowed, so alerts stay off."); return; }
+      local.set("sevens.alerts", true);
+      if (!(await refresh())) { local.set("sevens.alerts", false); showToast("Couldn't turn on alerts. Try again in a moment."); return; }
+      showToast("🔔 Turn alerts are on for this phone.");
+    } else {
+      local.set("sevens.alerts", false);
+      try { const sub = reg && await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch (e) {}
+      try { await backend.pushSaveDevice(deviceId, null); } catch (e) {}
+    }
+    render();
+  }
+  // After this phone saves a move: if that made it a person's turn, ping their phones
+  async function afterMove(prev, next) {
+    if (!PUSH_WORKER_URL || !backend || !backend.pushDevices || !next || next.phase !== "playing" || !next.turn) return;
+    const pid = Engine.current(next);
+    const prevPid = prev && prev.phase === "playing" && prev.turn ? Engine.current(prev) : null;
+    if (!pid || (pid === prevPid && prev.round === next.round)) return;       // still the same person's turn
+    const p = next.players[Engine.seatOf(next, pid)];
+    if (!p || p.ai || p.bot || Engine.isBot(next, pid)) return;              // computer players don't need alerts
+    if (myPids.includes(pid) && document.visibilityState === "visible") return;   // they're looking at this very phone
+    try {
+      const last = next.log[next.log.length - 1];
+      const body = (next.turn.stage === "opening" ? "You're dealing round " + next.round + ". Start with a discard." : (last ? last.m + " " : "") + "Round " + next.round + " of 7.");
+      await backend.pushSetLast(pid, { title: "🃏 Your turn, " + p.name.replace(/\s*\(.*\)$/, ""), body, table: currentTable, t: Date.now() });
+      const devices = await backend.pushDevices();
+      const subs = Object.values(devices || {}).filter(d => d && d.sub && (d.pids || []).includes(pid)).map(d => d.sub);
+      if (!subs.length) return;
+      const res = await fetch(PUSH_WORKER_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subs }) });
+      // Phones that turned alerts off or reinstalled come back as 404/410: forget them
+      const out = await res.json().catch(() => null);
+      (out && out.results || []).filter(r => r.status === 404 || r.status === 410).forEach(r => {
+        Object.entries(devices).forEach(([id, d]) => { if (d && d.sub && d.sub.endpoint === r.endpoint) backend.pushSaveDevice(id, null).catch(() => {}); });
+      });
+    } catch (e) {}
+  }
+  return { init, on, status, setOn, refresh, afterMove, supported };
+})();
 
 /* =====================================================================
    5. SCREEN STATE — things only this phone cares about
@@ -3145,6 +3234,11 @@ function settingsDrawer(s) {
       h("div", { class: "row", style: "justify-content: space-between" }, h("h2", { text: "Settings" }),
         h("button", { class: "iconbtn", "aria-label": "Close settings", onclick: close }, "✕")),
       h("div", { class: "group" }, h("h3", { text: "Text size" }), sizeSeg, h("div", { class: "muted small", text: "Only changes this phone." })),
+      // Turn alerts (only shown once the push helper is set up)
+      PUSH_WORKER_URL && FIREBASE_CONFIG ? (() => { const st = Alerts.status(); return h("div", { class: "group" }, h("h3", { text: "🔔 Turn alerts" }),
+        h("div", { class: "seg", role: "group", "aria-label": "Turn alerts" }, [[true, "On"], [false, "Off"]].map(([k, lbl]) =>
+          h("button", { class: Alerts.on() === k ? "on" : "", "aria-pressed": String(Alerts.on() === k), disabled: k && !st.can, onclick: () => Alerts.setOn(k) }, lbl))),
+        h("div", { class: "muted small", text: st.text })); })() : null,
       h("div", { class: "group" }, h("h3", { text: "Go-down hint" }),
         h("div", { class: "seg", role: "group", "aria-label": "Go-down hint" }, [[true, "On"], [false, "Off"]].map(([k, lbl]) =>
           h("button", { class: ui.goDownHint === k ? "on" : "", "aria-pressed": String(ui.goDownHint === k), onclick: () => { ui.goDownHint = k; local.set("sevens.goDownHint", k); render(); } }, lbl))),
